@@ -25,7 +25,7 @@ class StatusCodecsTest {
                 text,
                 Optional.of(
                         new ServerStatus.Players(20, 2, List.of(new ServerStatus.Player(new UUID(1, 2), "player")))),
-                Optional.of(new ServerStatus.Version("26.4", 778)),
+                Optional.of(new ServerStatus.Version("example", 42)),
                 Optional.of(new ServerStatus.Favicon(new byte[] {1, 2, 3})),
                 true);
         var buffer = Unpooled.buffer();
@@ -41,7 +41,7 @@ class StatusCodecsTest {
     @Test
     void malformedOptionalFieldsUseSourceDefaultsWithoutDiscardingOtherFields() {
         var value = read(
-                "{\"description\":false,\"players\":{\"max\":20,\"online\":2,\"sample\":[{\"id\":\"bad uuid\",\"name\":\"name\"}]},\"version\":{\"name\":42,\"protocol\":778},\"favicon\":\"bad\",\"enforcesSecureChat\":true}");
+                "{\"description\":false,\"players\":{\"max\":20,\"online\":2,\"sample\":[{\"id\":\"bad uuid\",\"name\":\"name\"}]},\"version\":{\"name\":42,\"protocol\":42},\"favicon\":\"bad\",\"enforcesSecureChat\":true}");
         assertEquals(Component.empty(), value.description());
         assertEquals(new ServerStatus.Players(20, 2), value.players().orElseThrow());
         assertTrue(value.version().isEmpty());

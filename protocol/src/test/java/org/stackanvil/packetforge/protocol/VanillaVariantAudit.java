@@ -135,7 +135,7 @@ final class VanillaVariantAudit {
                 input.release();
             }
         }
-        for (int id : new int[] {-1, 63, 1000000})
+        for (int id : new int[] {-1, SerializableArgumentTypesPayload.class.getPermittedSubclasses().length, 1000000})
             for (int flags : new int[] {2, 18}) {
                 ByteBuf buffer = Unpooled.buffer();
                 byte[] bytes;

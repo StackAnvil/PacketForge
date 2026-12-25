@@ -1,6 +1,6 @@
 plugins { `java-library`; `maven-publish` }
 dependencies { api(project(":commons")) }
-val minecraftVersion = providers.gradleProperty("minecraftVersion").orElse("26.4")
+val minecraftVersion = providers.gradleProperty("minecraftVersion")
 val generated = layout.buildDirectory.dir("generated")
 val generateProtocol = tasks.register<JavaExec>("generateProtocol") {
     dependsOn(":generator:classes")

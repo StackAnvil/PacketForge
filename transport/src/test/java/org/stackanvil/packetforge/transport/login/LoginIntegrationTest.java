@@ -251,7 +251,7 @@ class LoginIntegrationTest {
     void configurationPacketsRemainAvailableAndCommonRepliesAreAutomatic() throws Exception {
         var cookie = Key.key("packetforge:test");
         var store = CookieStore.inMemory();
-        var known = new KnownPack("minecraft", "core", "26.4");
+        var known = new KnownPack("minecraft", "core", System.getProperty("packetforge.version"));
         try (var pair = new Pair(
                 ServerLogin.offline(), builder -> builder.cookies(store).knownPacks(packs -> packs))) {
             await(pair.serverLogin.authenticated());

@@ -49,7 +49,12 @@ class PayloadApiTest {
                         .getAsString()));
             sealed++;
         }
-        assertEquals(22, sealed);
+        assertTrue(sealed > 0);
+        assertEquals(
+                models.keySet().stream()
+                        .filter(key -> key.startsWith("$payload:"))
+                        .count(),
+                sealed + components);
         assertEquals(1, components);
     }
 

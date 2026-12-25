@@ -53,13 +53,16 @@ class ErgonomicsTest {
     @Test
     void everyKnownPayloadCaseHasAFactoryThatRetainsItsWireEncoding() throws Exception {
         var models = GeneratedRoundTripTest.models();
-        int cases = 0;
+        var remaining = new java.util.HashSet<Class<?>>();
         for (var entry : models.entrySet()) {
             if (!entry.getKey().startsWith("$dispatch:")) continue;
             var table = entry.getValue();
             if (table.get("registry").getAsString().equals("DATA_COMPONENT_TYPE")) continue;
             var owner = (Class<?>) GeneratedRoundTripTest.type(
                     table.getAsJsonObject("implementation").get("type").getAsString());
+            remaining.addAll(Arrays.asList(owner.getPermittedSubclasses()));
+            if (table.has("fallback"))
+                remaining.removeIf(type -> type.getSimpleName().equals("Unknown"));
             for (var candidate : table.getAsJsonArray("cases")) {
                 var branch = candidate.getAsJsonObject();
                 var schema = branch.getAsJsonObject("value");
@@ -93,10 +96,10 @@ class ErgonomicsTest {
                             (PacketCodec<Object>) owner.getField("CODEC").get(null);
                     assertArrayEquals(body(codec, canonical), body(codec, constructed), factory.toString());
                 }
-                cases++;
+                assertTrue(remaining.remove(constructed.getClass()), factory.toString());
             }
         }
-        assertEquals(475, cases);
+        assertTrue(remaining.isEmpty(), remaining::toString);
     }
 
     @Test

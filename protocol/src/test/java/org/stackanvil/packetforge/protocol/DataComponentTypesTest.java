@@ -37,7 +37,7 @@ class DataComponentTypesTest {
                     .filter(value -> value.get("registry").getAsString().equals("DATA_COMPONENT_TYPE"))
                     .findFirst()
                     .orElseThrow();
-            assertEquals(123, DataComponentTypes.values().size());
+            assertFalse(DataComponentTypes.values().isEmpty());
             assertEquals(
                     table.getAsJsonArray("cases").size(),
                     DataComponentTypes.values().size());
@@ -51,7 +51,9 @@ class DataComponentTypesTest {
                 assertSame(type, DataComponentTypes.byKey(key));
             }
             assertThrows(IllegalArgumentException.class, () -> DataComponentTypes.byId(-1));
-            assertThrows(IllegalArgumentException.class, () -> DataComponentTypes.byId(123));
+            assertThrows(
+                    IllegalArgumentException.class,
+                    () -> DataComponentTypes.byId(DataComponentTypes.values().size()));
             assertThrows(IllegalArgumentException.class, () -> DataComponentTypes.byKey(Key.key("test:missing")));
             assertThrows(
                     UnsupportedOperationException.class,

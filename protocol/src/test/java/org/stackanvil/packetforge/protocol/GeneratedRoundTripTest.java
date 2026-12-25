@@ -68,8 +68,10 @@ class GeneratedRoundTripTest {
             assertNotNull(stream);
             try (var reader = new InputStreamReader(stream, java.nio.charset.StandardCharsets.UTF_8)) {
                 var report = JsonParser.parseReader(reader).getAsJsonObject();
-                assertEquals(264, report.get("totalRegistrations").getAsInt());
-                assertEquals(264, report.get("generatedRegistrations").getAsInt());
+                int total = report.getAsJsonArray("registrations").size();
+                assertEquals(GeneratedProtocol.DESCRIPTORS.size(), total);
+                assertEquals(total, report.get("totalRegistrations").getAsInt());
+                assertEquals(total, report.get("generatedRegistrations").getAsInt());
                 assertEquals(0, report.getAsJsonObject("registryGaps").size(), "Unresolved registry payloads");
                 for (var model : report.getAsJsonArray("models")) {
                     var object = model.getAsJsonObject();

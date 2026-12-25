@@ -225,9 +225,12 @@ class VanillaCompatibilityTest {
             Class<?> unpooled = loader.loadClass("io.netty.buffer.Unpooled");
             Class<?> friendly = loader.loadClass("net.minecraft.network.RegistryFriendlyByteBuf");
             Class<?> registryAccess = loader.loadClass("net.minecraft.core.RegistryAccess");
-            loader.loadClass("net.minecraft.SharedConstants")
-                    .getMethod("tryDetectVersion")
-                    .invoke(null);
+            var constants = loader.loadClass("net.minecraft.SharedConstants");
+            constants.getMethod("tryDetectVersion").invoke(null);
+            var version = constants.getMethod("getCurrentVersion").invoke(null);
+            var worldVersion = loader.loadClass("net.minecraft.WorldVersion");
+            assertEquals(worldVersion.getMethod("protocolVersion").invoke(version), GeneratedProtocol.PROTOCOL_VERSION);
+            assertEquals(worldVersion.getMethod("id").invoke(version), GeneratedProtocol.MINECRAFT_VERSION);
             loader.loadClass("net.minecraft.server.Bootstrap")
                     .getMethod("bootStrap")
                     .invoke(null);
@@ -288,9 +291,14 @@ class VanillaCompatibilityTest {
 
     @Test
     void registryKeepsTheCompleteCatalogueAndBundleOffset() {
-        assertEquals(778, GeneratedProtocol.PROTOCOL_VERSION);
-        assertEquals(264, GeneratedProtocol.DESCRIPTORS.size());
-        assertEquals(264, GeneratedProtocol.registry().entries().size());
+        assertEquals(
+                GeneratedProtocol.DESCRIPTORS.size(),
+                GeneratedProtocol.registry().entries().size());
+        assertEquals(
+                java.util.EnumSet.allOf(PacketRegistry.State.class),
+                GeneratedProtocol.DESCRIPTORS.stream()
+                        .map(descriptor -> descriptor.key().state())
+                        .collect(java.util.stream.Collectors.toSet()));
         assertTrue(GeneratedProtocol.DESCRIPTORS.stream().allMatch(GeneratedProtocol.Descriptor::supported));
         var play = GeneratedProtocol.DESCRIPTORS.stream()
                 .filter(d -> d.key().state() == PacketRegistry.State.PLAY

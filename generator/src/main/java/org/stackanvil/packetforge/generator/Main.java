@@ -27,7 +27,12 @@ public final class Main {
             if (options.put(args[i], args[++i]) != null)
                 throw new IllegalArgumentException("Duplicate option: " + args[i - 1]);
         }
-        String version = options.getOrDefault("--version", "26.4");
+        String version = options.get("--version");
+        if (version == null) {
+            try (var input = Main.class.getResourceAsStream("/minecraft-version.txt")) {
+                version = new String(input.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8).trim();
+            }
+        }
         if (!version.matches("[A-Za-z0-9._-]+") || version.equals(".") || version.equals(".."))
             throw new IllegalArgumentException("Invalid version ID");
         Path output = Path.of(options.getOrDefault("--output", "build/generated"))

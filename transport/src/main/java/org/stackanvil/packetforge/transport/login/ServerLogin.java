@@ -135,8 +135,8 @@ public final class ServerLogin extends Login {
             phase = Phase.HELLO;
             watch(session.setStates(State.LOGIN, State.LOGIN));
             if (intention.protocolVersion() != GeneratedProtocol.PROTOCOL_VERSION)
-                rejectInternal(new LoginException(
-                        Component.translatable("multiplayer.disconnect.incompatible", Component.text("26.4"))));
+                rejectInternal(new LoginException(Component.translatable(
+                        "multiplayer.disconnect.incompatible", Component.text(GeneratedProtocol.MINECRAFT_VERSION))));
             else if (intention.intention() == ClientIntent.TRANSFER && !allowTransfers)
                 rejectInternal(new LoginException(Component.translatable("multiplayer.disconnect.transfers_disabled")));
         } else if (packet instanceof ServerboundHelloPacket hello) {

@@ -9,3 +9,8 @@ dependencies {
 application { mainClass.set("org.stackanvil.packetforge.generator.Main") }
 tasks.run { workingDir(rootProject.projectDir) }
 dependencies { testImplementation(project(":commons")) }
+tasks.processResources {
+    val version = providers.gradleProperty("minecraftVersion").get()
+    inputs.property("minecraftVersion", version)
+    filesMatching("minecraft-version.txt") { expand("minecraftVersion" to version) }
+}
