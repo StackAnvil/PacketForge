@@ -117,9 +117,9 @@ final class SchemaGraph {
                 if (model.program() != null) {
                     references.addAll(javaReferences.statements(model.program().decode()));
                     references.addAll(javaReferences.statements(model.program().encode()));
-                    for (String helper : model.program().helpers()) references.addAll(javaReferences.member(helper));
+                    for (var helper : model.program().helpers()) references.addAll(javaReferences.member(helper));
                 }
-                for (String validation : model.validations()) references.addAll(javaReferences.statements(validation));
+                for (var validation : model.validations()) references.addAll(javaReferences.statements(validation));
             }
             case SchemaReference.Dispatch referenceTable -> {
                 Dispatch table = tablesByName.get(referenceTable.name());

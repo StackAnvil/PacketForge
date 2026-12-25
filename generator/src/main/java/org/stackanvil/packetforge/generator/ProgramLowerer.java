@@ -178,50 +178,33 @@ final class ProgramLowerer {
     }
 
     private Program program(List<Field> layout, BlockStmt decode, BlockStmt encode, boolean constructorMode) {
-        StringBuilder body = new StringBuilder();
-        if (constructorMode)
+        BlockStmt programDecode = decode;
+        if (constructorMode) {
+            programDecode = new BlockStmt();
             for (var field : layout)
-                body.append(field.read().type())
-                        .append(" ")
-                        .append(ImperativeContext.local(field.name()))
-                        .append(" = ")
-                        .append(defaultValue(field.read().type()))
-                        .append(";\n");
-        body.append(contents(decode));
-        if (constructorMode)
-            body.append("\nreturn new ")
-                    .append(simple(context.generatedName))
-                    .append("(")
-                    .append(String.join(
-                            ", ",
-                            context.fields.keySet().stream()
-                                    .map(ImperativeContext::local)
-                                    .toList()))
-                    .append(");");
-        return new Program(
-                body.toString(),
-                contents(encode),
-                List.copyOf(context.reads),
-                List.copyOf(context.helperCode.values()));
+                programDecode.addStatement(JavaAst.localStatement(
+                        field.read().type(),
+                        ImperativeContext.local(field.name()),
+                        defaultValue(field.read().type())));
+            for (var statement : decode.getStatements()) programDecode.addStatement(statement.clone());
+            var arguments = context.fields.keySet().stream()
+                    .map(name -> (Expression) JavaAst.name(ImperativeContext.local(name)))
+                    .toList();
+            programDecode.addStatement(JavaAst.returnValue(JavaAst.object(
+                    context.generatedName.substring(context.generatedName.lastIndexOf('.') + 1),
+                    arguments.toArray(Expression[]::new))));
+        }
+        return new Program(programDecode, encode, List.copyOf(context.reads), List.copyOf(context.helperCode.values()));
     }
 
-    private static String simple(String name) {
-        return name.substring(name.lastIndexOf('.') + 1);
-    }
-
-    private static String contents(BlockStmt block) {
-        return String.join(
-                "\n", block.getStatements().stream().map(Object::toString).toList());
-    }
-
-    private static String defaultValue(String type) {
+    private static Expression defaultValue(String type) {
         return switch (type) {
-            case "boolean" -> "false";
-            case "byte", "short", "int" -> "0";
-            case "long" -> "0L";
-            case "float" -> "0f";
-            case "double" -> "0d";
-            default -> "null";
+            case "boolean" -> JavaAst.bool(false);
+            case "byte", "short", "int" -> JavaAst.integer(0);
+            case "long" -> JavaAst.longValue(0);
+            case "float" -> new DoubleLiteralExpr("0f");
+            case "double" -> new DoubleLiteralExpr("0d");
+            default -> JavaAst.nullValue();
         };
     }
 }

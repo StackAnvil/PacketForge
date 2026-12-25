@@ -2,6 +2,7 @@ package org.stackanvil.packetforge.generator;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import com.github.javaparser.StaticJavaParser;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
 
@@ -42,7 +43,8 @@ class JavaReferencesTest {
         assertEquals(Set.of(), references.expression("\"" + TYPE + ".CODEC GeneratedWireCodecs.items\""));
         assertEquals(
                 Set.of(),
-                references.statements("// " + TYPE + "\n System.out.println(\"GeneratedWireCodecs.items\");"));
+                references.statements(StaticJavaParser.parseBlock(
+                        "{// " + TYPE + "\n System.out.println(\"GeneratedWireCodecs.items\");}")));
         assertEquals(Set.of(), references.expression("some.Other.items_payloads()"));
     }
 
@@ -50,7 +52,8 @@ class JavaReferencesTest {
     void discoversMethodSignaturesAndBodiesAndReportsMalformedFragments() {
         assertEquals(
                 Set.of(model(TYPE)),
-                references.member("private static " + TYPE + " helper() { return " + TYPE + ".FIRST; }"));
+                references.member(StaticJavaParser.parseMethodDeclaration(
+                        "private static " + TYPE + " helper() { return " + TYPE + ".FIRST; }")));
         assertThrows(SourceIndex.Unsupported.class, () -> references.expression("new broken("));
         assertEquals(Set.of(model(TYPE + "Missing")), references.type(TYPE + "Missing"));
     }

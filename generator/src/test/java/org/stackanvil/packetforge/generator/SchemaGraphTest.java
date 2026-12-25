@@ -2,6 +2,7 @@ package org.stackanvil.packetforge.generator;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import com.github.javaparser.StaticJavaParser;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
@@ -60,17 +61,18 @@ class SchemaGraphTest {
     @Test
     void retainsWriteTypesProgramHelpersAndConstructorGuards() {
         var program = new Program(
-                "return new " + TYPES + "Decode();",
-                TYPES + "Encode.CODEC.encode(output, value);",
+                StaticJavaParser.parseBlock("{return new " + TYPES + "Decode();}"),
+                StaticJavaParser.parseBlock("{" + TYPES + "Encode.CODEC.encode(output, value);}"),
                 List.of("diagnostic-only: " + TYPES + "Unused"),
-                List.of("private static " + TYPES + "Helper helper() { return null; }"));
+                List.of(StaticJavaParser.parseMethodDeclaration(
+                        "private static " + TYPES + "Helper helper() { return null; }")));
         Model root = new Model(
                 "Root",
                 TYPES + "Root",
                 List.of(new Field("value", "ignored", INT, wire("Write"))),
                 List.of(),
                 true,
-                List.of("if (value == null) throw new " + TYPES + "Guard();"),
+                List.of(StaticJavaParser.parseStatement("if (value == null) throw new " + TYPES + "Guard();")),
                 program);
         var graph = new SchemaGraph(
                 Map.of(

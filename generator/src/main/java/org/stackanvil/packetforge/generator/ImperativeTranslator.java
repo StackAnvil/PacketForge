@@ -4,7 +4,6 @@ import static org.stackanvil.packetforge.generator.Analyzer.*;
 import static org.stackanvil.packetforge.generator.CodecMethods.buffer;
 import static org.stackanvil.packetforge.generator.SourceIndex.Unsupported;
 
-import com.github.javaparser.StaticJavaParser;
 import com.github.javaparser.ast.NodeList;
 import com.github.javaparser.ast.body.EnumDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
@@ -53,12 +52,14 @@ final class ImperativeTranslator extends ModifierVisitor<Void> {
     private Expression bufferCall(MethodCallExpr call, MethodCallExpr original, String method) {
         if (method.equals("readBytes") && !encode && call.getArguments().size() == 1) {
             context.reads.add("FIXED_BYTES");
-            return expression("WireCodecs.readFixedInto(" + buffer + ", " + call.getArgument(0) + ")");
+            return JavaAst.staticCall("WireCodecs", "readFixedInto", JavaAst.name(buffer), call.getArgument(0));
         }
         if (method.equals("writeBytes") && encode && call.getArguments().size() == 1) {
             context.writes.add("FIXED_BYTES");
             Expression value = (Expression) call.getArgument(0).accept(this, null);
-            return expression("WireCodecs.fixedBytes((" + value + ").length).encode(" + buffer + ", " + value + ")");
+            Expression length = JavaAst.field(JavaAst.enclosed(value), "length");
+            return JavaAst.call(
+                    JavaAst.staticCall("WireCodecs", "fixedBytes", length), "encode", JavaAst.name(buffer), value);
         }
         if (!encode && method.startsWith("read")) return bufferRead(original);
         if (encode && method.startsWith("write") && !call.getArguments().isEmpty())
@@ -69,11 +70,12 @@ final class ImperativeTranslator extends ModifierVisitor<Void> {
     private Expression bufferRead(MethodCallExpr original) {
         Wire wire = analyzer.read(original, buffer, source);
         context.reads.add(ImperativeContext.physical(wire.shape()));
-        String code = wire.codec() + ".decode(" + buffer + ")";
+        Expression value = decode(wire);
         if (Set.of("boolean", "byte", "short", "int", "long", "float", "double").contains(wire.type()))
-            code = "(" + wire.type() + ")(" + code + ")";
-        if (original.getNameAsString().equals("readUnsignedByte")) code = "(short)(int)(" + code + ")";
-        return expression(code);
+            value = JavaAst.castEnclosed(wire.type(), value);
+        if (original.getNameAsString().equals("readUnsignedByte"))
+            value = JavaAst.cast("short", JavaAst.cast("int", JavaAst.enclosed(value)));
+        return value;
     }
 
     private Expression bufferWrite(MethodCallExpr call, MethodCallExpr original, String method) {
@@ -96,11 +98,10 @@ final class ImperativeTranslator extends ModifierVisitor<Void> {
             wire = analyzer.read(read, "input", source);
         }
         context.writes.add(ImperativeContext.physical(wire.shape()));
-        call.setArgument(0, (Expression) call.getArgument(0).accept(this, null));
-        String argument = call.getArgument(0).toString();
+        Expression argument = (Expression) call.getArgument(0).accept(this, null);
         if (Set.of("boolean", "byte", "short", "int", "long", "float", "double").contains(wire.type()))
-            argument = "(" + wire.type() + ")(" + argument + ")";
-        return expression(wire.codec() + ".encode(" + buffer + ", " + argument + ")");
+            argument = JavaAst.castEnclosed(wire.type(), argument);
+        return encode(wire, argument);
     }
 
     private Expression wireOperation(MethodCallExpr call, MethodCallExpr original, String scope, String method) {
@@ -125,7 +126,7 @@ final class ImperativeTranslator extends ModifierVisitor<Void> {
                     original.getScope().orElseThrow(() -> new Unsupported("Incomplete serialization declaration")),
                     source);
             context.reads.add(ImperativeContext.physical(wire.shape()));
-            return expression(wire.codec() + ".decode(" + buffer + ")");
+            return decode(wire);
         }
         if (method.equals("encode")
                 && original.getArguments().size() == 2
@@ -135,8 +136,8 @@ final class ImperativeTranslator extends ModifierVisitor<Void> {
                     original.getScope().orElseThrow(() -> new Unsupported("Incomplete serialization declaration")),
                     source);
             context.writes.add(ImperativeContext.physical(wire.shape()));
-            call.setArgument(1, (Expression) call.getArgument(1).accept(this, null));
-            return expression(wire.codec() + ".encode(" + buffer + ", " + call.getArgument(1) + ")");
+            Expression value = (Expression) call.getArgument(1).accept(this, null);
+            return encode(wire, value);
         }
         return enumOrdinal(call, original, method);
     }
@@ -151,7 +152,7 @@ final class ImperativeTranslator extends ModifierVisitor<Void> {
         else if (!encode && method.equals("read")) context.reads.add("MOVEMENT_DELTA");
         else throw new Unsupported("Movement-delta helper used in the wrong direction");
         Expression argument = (Expression) original.getArgument(1).accept(this, null);
-        return expression("MovementCodecs." + method + "(" + buffer + ", " + argument + ")");
+        return JavaAst.staticCall("MovementCodecs", method, JavaAst.name(buffer), argument);
     }
 
     private Expression blockState(MethodCallExpr original, String scope, String method) {
@@ -222,13 +223,13 @@ final class ImperativeTranslator extends ModifierVisitor<Void> {
     private Expression collectionAndPair(MethodCallExpr call, MethodCallExpr original, String scope, String method) {
         if (scope.equals("Lists")
                 && method.equals("newArrayList")
-                && original.getArguments().isEmpty()) return expression("new java.util.ArrayList<>()");
+                && original.getArguments().isEmpty()) return JavaAst.object("java.util.ArrayList<>");
         if (scope.equals("Pair")
                 && method.equals("of")
                 && original.getArguments().size() == 2) {
             Expression a = (Expression) original.getArgument(0).accept(this, null),
                     b = (Expression) original.getArgument(1).accept(this, null);
-            return expression("new org.stackanvil.packetforge.commons.Pair<>(" + a + ", " + b + ")");
+            return JavaAst.object("org.stackanvil.packetforge.commons.Pair<>", a, b);
         }
         return null;
     }
@@ -247,10 +248,10 @@ final class ImperativeTranslator extends ModifierVisitor<Void> {
                 .orElseThrow(() -> new Unsupported("Enum has no values list"));
         if (!initializer.toString().equals("List.of(values())"))
             throw new Unsupported("Enum values list changes its order");
-        return expression(analyzer.model(owner.name()).generatedName()
-                + ".values()["
-                + original.getArgument(0).accept(this, null)
-                + "]");
+        Expression valuesMethod =
+                JavaAst.call(JavaAst.qualified(analyzer.model(owner.name()).generatedName()), "values");
+        return JavaAst.arrayAccess(
+                valuesMethod, (Expression) original.getArgument(0).accept(this, null));
     }
 
     private Expression optionalProjection(MethodCallExpr call, MethodCallExpr original, String method) {
@@ -260,7 +261,10 @@ final class ImperativeTranslator extends ModifierVisitor<Void> {
         Field projected = types.optionalMapping(original);
         call.setScope((Expression) original.getScope().orElseThrow().accept(this, null));
         call.setArgument(
-                0, expression("$packetforge_mapped_value -> $packetforge_mapped_value." + projected.name() + "()"));
+                0,
+                JavaAst.lambda(
+                        "$packetforge_mapped_value",
+                        JavaAst.call(JavaAst.name("$packetforge_mapped_value"), projected.name())));
         return call;
     }
 
@@ -284,11 +288,13 @@ final class ImperativeTranslator extends ModifierVisitor<Void> {
         call.setScope((Expression) original.getScope().get().accept(this, null));
         call.setArgument(
                 0,
-                expression("$packetforge_optional_value -> "
-                        + wire.codec()
-                        + ".encode("
-                        + buffer
-                        + ", $packetforge_optional_value)"));
+                JavaAst.lambda(
+                        "$packetforge_optional_value",
+                        JavaAst.call(
+                                JavaAst.expression(wire.codec()),
+                                "encode",
+                                JavaAst.name(buffer),
+                                JavaAst.name("$packetforge_optional_value"))));
         return call;
     }
 
@@ -402,7 +408,7 @@ final class ImperativeTranslator extends ModifierVisitor<Void> {
                 && analyzer.index.resolve(helper.getTypeAsString(), target).equals(target.name())) {
             Wire wire = modelWire(analyzer.model(target.name()));
             context.reads.add(ImperativeContext.physical(wire.shape()));
-            return expression(wire.codec() + ".decode(" + buffer + ")");
+            return decode(wire);
         }
         if (encode
                 && helper.getParameters().size() == 2
@@ -414,7 +420,7 @@ final class ImperativeTranslator extends ModifierVisitor<Void> {
             Wire wire = modelWire(analyzer.model(target.name()));
             context.writes.add(ImperativeContext.physical(wire.shape()));
             Expression value = (Expression) original.getArgument(1).accept(this, null);
-            return expression(wire.codec() + ".encode(" + buffer + ", " + value + ")");
+            return encode(wire, value);
         }
         String key = target.name() + ":" + method;
         String generated = "$helper_" + Integer.toUnsignedString(key.hashCode()) + "_" + method;
@@ -423,8 +429,9 @@ final class ImperativeTranslator extends ModifierVisitor<Void> {
                     || helper.getParameters().stream()
                             .anyMatch(p -> !p.getType().isPrimitiveType() && !buffer(p.getTypeAsString())))
                 throw new Unsupported("Imperative helper has domain object parameters");
-            context.helperCode.put(key, "");
             MethodDeclaration lowered = helper.clone();
+            // Register before visiting recursive calls.
+            context.helperCode.put(key, lowered);
             lowered.setName(generated).setPublic(false).setPrivate(true).setProtected(false);
             String helperBuffer = "$noBuffer";
             for (var parameter : lowered.getParameters())
@@ -437,11 +444,18 @@ final class ImperativeTranslator extends ModifierVisitor<Void> {
             lowered.getBody()
                     .orElseThrow(() -> new Unsupported("Incomplete serialization declaration"))
                     .accept(new ImperativeTranslator(context, types, helperBuffer, encode), null);
-            context.helperCode.put(key, lowered.toString());
         }
         NodeList<Expression> values = new NodeList<>();
         for (Expression argument : original.getArguments()) values.add((Expression) argument.accept(this, null));
         return new MethodCallExpr(null, generated, values);
+    }
+
+    private Expression decode(Wire wire) {
+        return JavaAst.call(JavaAst.expression(wire.codec()), "decode", JavaAst.name(buffer));
+    }
+
+    private Expression encode(Wire wire, Expression value) {
+        return JavaAst.call(JavaAst.expression(wire.codec()), "encode", JavaAst.name(buffer), value);
     }
 
     @Override
@@ -459,7 +473,7 @@ final class ImperativeTranslator extends ModifierVisitor<Void> {
             if (!context.fields.containsKey(original.getNameAsString()))
                 throw new Unsupported("Unknown imperative field: " + original);
             return encode
-                    ? expression("value." + original.getNameAsString() + "()")
+                    ? JavaAst.call(JavaAst.name("value"), original.getNameAsString())
                     : new NameExpr(ImperativeContext.local(original.getNameAsString()));
         }
         Expression constant = qualifiedConstant(original);
@@ -474,7 +488,7 @@ final class ImperativeTranslator extends ModifierVisitor<Void> {
             if (target.declaration() instanceof EnumDeclaration enumeration
                     && enumeration.getEntries().stream()
                             .anyMatch(c -> c.getNameAsString().equals(original.getNameAsString())))
-                return expression(analyzer.index.generated(owner) + "." + original.getNameAsString());
+                return JavaAst.qualified(analyzer.index.generated(owner) + "." + original.getNameAsString());
         } catch (Unsupported ignoredResolution) {
         }
         try {
@@ -485,7 +499,7 @@ final class ImperativeTranslator extends ModifierVisitor<Void> {
                     .flatMap(f -> f.getVariable(0).getInitializer())
                     .orElse(null);
             if (initializer != null && initializer.toString().equals("Component.empty()"))
-                return expression("net.kyori.adventure.text.Component.empty()");
+                return JavaAst.staticCall("net.kyori.adventure.text.Component", "empty");
             if (initializer instanceof LiteralExpr) return initializer.clone();
         } catch (Unsupported missingConstant) {
         }
@@ -496,7 +510,7 @@ final class ImperativeTranslator extends ModifierVisitor<Void> {
     public Visitable visit(ObjectCreationExpr creation, Void ignored) {
         if (creation.getType().getNameAsString().equals("ArrayList")
                 && creation.getArguments().isEmpty()
-                && creation.getAnonymousClassBody().isEmpty()) return expression("new java.util.ArrayList<>()");
+                && creation.getAnonymousClassBody().isEmpty()) return JavaAst.object("java.util.ArrayList<>");
         if (Set.of("IllegalArgumentException", "IllegalStateException").contains(creation.getTypeAsString())) {
             super.visit(creation, ignored);
             return creation;
@@ -523,8 +537,8 @@ final class ImperativeTranslator extends ModifierVisitor<Void> {
             if (value == null) throw new Unsupported("Constructor does not initialize " + field);
             arguments.add((Expression) value.accept(this, null));
         }
-        return new ObjectCreationExpr(
-                null, StaticJavaParser.parseClassOrInterfaceType(context.generatedName), arguments);
+        return JavaAst.object(
+                context.generatedName, arguments.toArray(com.github.javaparser.ast.expr.Expression[]::new));
     }
 
     private boolean knownCreation(String owner, ObjectCreationExpr creation) {
@@ -559,8 +573,8 @@ final class ImperativeTranslator extends ModifierVisitor<Void> {
                     throw new Unsupported("Projected constructor omits wire field: " + field.name());
                 arguments.add((Expression) values.get(field.name()).accept(this, null));
             }
-            return new ObjectCreationExpr(
-                    null, StaticJavaParser.parseClassOrInterfaceType(model.generatedName()), arguments);
+            return JavaAst.object(
+                    model.generatedName(), arguments.toArray(com.github.javaparser.ast.expr.Expression[]::new));
         } catch (Unsupported projectionMissing) {
             return null;
         }
@@ -571,8 +585,7 @@ final class ImperativeTranslator extends ModifierVisitor<Void> {
         String originalType = cast.getTypeAsString();
         super.visit(cast, ignored);
         if (!cast.getType().isPrimitiveType())
-            cast.setType(
-                    StaticJavaParser.parseType(types.valueType(originalType).type()));
+            cast.setType(JavaAst.type(types.valueType(originalType).type()));
         return cast;
     }
 
@@ -592,10 +605,11 @@ final class ImperativeTranslator extends ModifierVisitor<Void> {
                 throw new Unsupported("Array allocation count has no proven input-byte bound");
             creation.getLevels()
                     .get(0)
-                    .setDimension(expression("WireCodecs.boundedCount(" + count + ", " + buffer + ".readableBytes())"));
+                    .setDimension(JavaAst.staticCall(
+                            "WireCodecs", "boundedCount", count, JavaAst.call(JavaAst.name(buffer), "readableBytes")));
         }
         Wire wire = types.valueType(component);
-        creation.setElementType(StaticJavaParser.parseType(wire.type()));
+        creation.setElementType(JavaAst.type(wire.type()));
         return creation;
     }
 
@@ -604,12 +618,8 @@ final class ImperativeTranslator extends ModifierVisitor<Void> {
         super.visit(declaration, ignored);
         for (var variable : declaration.getVariables()) {
             Wire wire = types.valueType(variable.getTypeAsString());
-            variable.setType(StaticJavaParser.parseType(wire.type()));
+            variable.setType(JavaAst.type(wire.type()));
         }
         return declaration;
-    }
-
-    private static Expression expression(String code) {
-        return StaticJavaParser.parseExpression(code);
     }
 }

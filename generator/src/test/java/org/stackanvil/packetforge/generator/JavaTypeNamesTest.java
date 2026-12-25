@@ -2,6 +2,7 @@ package org.stackanvil.packetforge.generator;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import com.github.javaparser.StaticJavaParser;
 import java.net.URLClassLoader;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -18,7 +19,8 @@ class JavaTypeNamesTest {
     @Test
     void renamedSymbolsCompileWhileIdenticalTextInsideStringsStaysUnchanged() throws Exception {
         var names = new JavaTypeNames(Map.of("fixture.Old_Record", "fixture.NewRecord", "Old_Record", "NewRecord"));
-        String method = names.member("""
+        String method =
+                names.method(StaticJavaParser.parseMethodDeclaration("""
             public static int run() {
                 java.util.function.IntFunction<fixture.Old_Record> factory = fixture.Old_Record::new;
                 fixture.Old_Record value = factory.apply(5);
@@ -26,10 +28,13 @@ class JavaTypeNamesTest {
                 if (token != value.getClass()) throw new AssertionError();
                 return fixture.Old_Record.BASE + value.value();
             }
-            """);
-        String literal =
-                names.member("public static String original() { return \"fixture.Old_Record Old_Record.BASE\"; }");
-        String constructor = names.member("public static Old_Record build() { return new Old_Record(3); }");
+            """)).toString();
+        String literal = names.method(StaticJavaParser.parseMethodDeclaration(
+                        "public static String original() { return \"fixture.Old_Record Old_Record.BASE\"; }"))
+                .toString();
+        String constructor = names.method(StaticJavaParser.parseMethodDeclaration(
+                        "public static Old_Record build() { return new Old_Record(3); }"))
+                .toString();
         Path model = directory.resolve("NewRecord.java");
         Path access = directory.resolve("Access.java");
         Files.writeString(

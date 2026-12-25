@@ -84,10 +84,10 @@ final class ModelNames {
         Program program = model.program();
         if (program != null)
             program = new Program(
-                    local.statements(program.decode()),
-                    local.statements(program.encode()),
+                    local.block(program.decode()),
+                    local.block(program.encode()),
                     program.operations(),
-                    program.helpers().stream().map(local::member).toList());
+                    program.helpers().stream().map(local::method).toList());
         return new Model(
                 model.originalName(),
                 names.get(model.generatedName()),
@@ -96,7 +96,7 @@ final class ModelNames {
                         .toList(),
                 model.constants(),
                 model.packet(),
-                model.validations().stream().map(local::statements).toList(),
+                model.validations().stream().map(local::statement).toList(),
                 program,
                 model.factory(),
                 model.sourceCodecField(),

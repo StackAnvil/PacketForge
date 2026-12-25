@@ -74,7 +74,13 @@ final class Analyzer {
 
     record Field(String name, String originalType, Wire read, Wire write) {}
 
-    record Program(String decode, String encode, List<String> operations, List<String> helpers) {}
+    record Program(BlockStmt decode, BlockStmt encode, List<String> operations, List<MethodDeclaration> helpers) {
+        Program {
+            decode = decode.clone();
+            encode = encode.clone();
+            helpers = helpers.stream().map(MethodDeclaration::clone).toList();
+        }
+    }
 
     record Model(
             String originalName,
@@ -82,7 +88,7 @@ final class Analyzer {
             List<Field> fields,
             List<String> constants,
             boolean packet,
-            List<String> validations,
+            List<Statement> validations,
             Program program,
             String factory,
             String sourceCodecField,
@@ -93,7 +99,7 @@ final class Analyzer {
                 List<Field> fields,
                 List<String> constants,
                 boolean packet,
-                List<String> validations,
+                List<Statement> validations,
                 Program program,
                 String factory,
                 String sourceCodecField) {
@@ -116,7 +122,7 @@ final class Analyzer {
                 List<Field> fields,
                 List<String> constants,
                 boolean packet,
-                List<String> validations,
+                List<Statement> validations,
                 Program program,
                 String factory) {
             this(originalName, generatedName, fields, constants, packet, validations, program, factory, "STREAM_CODEC");
@@ -128,7 +134,7 @@ final class Analyzer {
                 List<Field> fields,
                 List<String> constants,
                 boolean packet,
-                List<String> validations,
+                List<Statement> validations,
                 Program program) {
             this(originalName, generatedName, fields, constants, packet, validations, program, "");
         }
@@ -143,7 +149,7 @@ final class Analyzer {
                 List<Field> fields,
                 List<String> constants,
                 boolean packet,
-                List<String> validations) {
+                List<Statement> validations) {
             this(originalName, generatedName, fields, constants, packet, validations, null);
         }
     }
@@ -229,7 +235,7 @@ final class Analyzer {
 
     private final Map<String, String> failures = new HashMap<>();
     private final Set<String> active = new HashSet<>();
-    private final Map<String, List<String>> validations = new HashMap<>();
+    private final Map<String, List<Statement>> validations = new HashMap<>();
 
     Analyzer(Path sources) {
         root = sources;
@@ -461,7 +467,7 @@ final class Analyzer {
                     });
             ModelLayout layout = new ModelExtractor(this).extract(codec, source, generated);
             List<Field> fields = layout.fields();
-            List<String> guards = new ArrayList<>(validations.getOrDefault(name, List.of()));
+            List<Statement> guards = new ArrayList<>(validations.getOrDefault(name, List.of()));
             guards.addAll(layout.validations());
             guards.addAll(recordGuards(source, fields));
             Model model = new Model(
@@ -547,7 +553,7 @@ final class Analyzer {
         String input = constructor.getParameter(0).getNameAsString();
         List<Decoded> decoded = new ArrayList<>();
         var statements = new ArrayList<>(constructor.getBody().getStatements());
-        List<String> guards = new ArrayList<>();
+        List<Statement> guards = new ArrayList<>();
         while (!statements.isEmpty()
                 && statements.getLast() instanceof IfStmt guard
                 && guard.getElseStmt().isEmpty()) {
@@ -562,7 +568,7 @@ final class Analyzer {
             IfStmt copy = guard.clone();
             for (var access : new ArrayList<>(copy.findAll(FieldAccessExpr.class)))
                 if (access.getScope() instanceof ThisExpr) access.replace(new NameExpr(access.getNameAsString()));
-            guards.addFirst(copy.toString());
+            guards.addFirst(copy);
             statements.removeLast();
         }
         validations.put(source.name(), List.copyOf(guards));
@@ -1300,7 +1306,7 @@ final class Analyzer {
         return modelWire(models.get(modelKey));
     }
 
-    private List<String> recordGuards(String name, List<Field> fields) {
+    private List<Statement> recordGuards(String name, List<Field> fields) {
         try {
             return recordGuards(index.source(name), fields);
         } catch (Unsupported externalDomainType) {
@@ -1308,10 +1314,10 @@ final class Analyzer {
         }
     }
 
-    private List<String> recordGuards(SourceIndex.Source source, List<Field> fields) {
+    private List<Statement> recordGuards(SourceIndex.Source source, List<Field> fields) {
         if (!(source.declaration() instanceof RecordDeclaration record)) return List.of();
         Set<String> names = fields.stream().map(Field::name).collect(java.util.stream.Collectors.toSet());
-        List<String> guards = new ArrayList<>();
+        List<Statement> guards = new ArrayList<>();
         for (var member : record.getMembers())
             if (member instanceof CompactConstructorDeclaration constructor)
                 for (var statement : constructor.getBody().getStatements()) {
@@ -1344,7 +1350,7 @@ final class Analyzer {
                             break;
                         }
                     }
-                    if (!unsafe) guards.add(guard.toString());
+                    if (!unsafe) guards.add(guard.clone());
                 }
         return List.copyOf(guards);
     }

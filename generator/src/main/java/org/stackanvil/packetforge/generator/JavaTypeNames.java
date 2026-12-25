@@ -4,9 +4,12 @@ import com.github.javaparser.JavaParser;
 import com.github.javaparser.ParseResult;
 import com.github.javaparser.ParserConfiguration;
 import com.github.javaparser.ast.Node;
+import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.FieldAccessExpr;
 import com.github.javaparser.ast.expr.NameExpr;
+import com.github.javaparser.ast.stmt.BlockStmt;
+import com.github.javaparser.ast.stmt.Statement;
 import com.github.javaparser.ast.type.ClassOrInterfaceType;
 import java.util.Map;
 import org.stackanvil.packetforge.generator.SourceIndex.Unsupported;
@@ -31,14 +34,16 @@ final class JavaTypeNames {
                 : rename(parsed(parser.parseExpression(source))).toString();
     }
 
-    String statements(String source) {
-        var block = rename(parsed(parser.parseBlock("{" + source + "}")));
-        return String.join(
-                "\n", block.getStatements().stream().map(Object::toString).toList());
+    BlockStmt block(BlockStmt block) {
+        return rename(block.clone());
     }
 
-    String member(String source) {
-        return rename(parsed(parser.parseBodyDeclaration(source))).toString();
+    Statement statement(Statement statement) {
+        return rename(statement.clone());
+    }
+
+    MethodDeclaration method(MethodDeclaration method) {
+        return rename(method.clone());
     }
 
     private <T extends Node> T rename(T root) {

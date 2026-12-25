@@ -54,7 +54,8 @@ class ComponentReferencesTest {
         var wrong = new Wire(
                 "java.util.Set<Integer>", "WireCodecs.list(WireCodecs.VAR_INT, 256)", "set<" + REFERENCE + ">");
         assertThrows(Unsupported.class, () -> refs.models(List.of(model(wrong, null))));
-        var program = new Program("return null;", "", List.of(), List.of());
+        var program = new Program(
+                JavaAst.block(JavaAst.returnValue(JavaAst.nullValue())), JavaAst.block(), List.of(), List.of());
         assertThrows(Unsupported.class, () -> refs.models(List.of(model(wire, program))));
     }
 }

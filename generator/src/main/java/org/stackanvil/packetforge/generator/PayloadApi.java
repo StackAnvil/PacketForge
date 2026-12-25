@@ -99,8 +99,7 @@ final class PayloadApi {
                 .toList();
         Program program = model.program();
         if (program != null && !fields.equals(model.fields())) {
-            var block =
-                    parser.parseBlock("{" + program.decode() + "}").getResult().orElseThrow();
+            var block = program.decode().clone();
             for (var variable : block.findAll(VariableDeclarator.class)) {
                 for (int i = 0; i < fields.size(); i++) {
                     var original = model.fields().get(i);
@@ -109,9 +108,7 @@ final class PayloadApi {
                         variable.setType(fields.get(i).read().type());
                 }
             }
-            String decode = String.join(
-                    "\n", block.getStatements().stream().map(Object::toString).toList());
-            program = new Program(decode, program.encode(), program.operations(), program.helpers());
+            program = new Program(block, program.encode(), program.operations(), program.helpers());
         }
         return new Model(
                 model.originalName(),

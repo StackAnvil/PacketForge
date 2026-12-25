@@ -61,22 +61,26 @@ final class ActionSetAnalyzer {
                 "java.util.List<org.stackanvil.packetforge.commons.ActionEntry<" + key.type() + ">>",
                 "",
                 "action-entries<dispatch:" + table + ">");
-        String entryCodec =
-                "WireCodecs.list(ActionSetCodecs.entry(actions, org.stackanvil.packetforge.protocol.GeneratedWireCodecs."
-                        + table
-                        + "_payloads()), Integer.MAX_VALUE)";
-        String decoder = "var actions = "
-                + mask.codec()
-                + ".decode(input);\nvar entries = "
-                + entryCodec
-                + ".decode(input);\nreturn new "
-                + generated
-                + "(actions, entries);";
-        String encoder = "var actions = value.actions();\n"
-                + mask.codec()
-                + ".encode(output, actions);\n"
-                + entryCodec
-                + ".encode(output, value.entries());";
+        Expression payloads = JavaAst.call(
+                JavaAst.qualified("org.stackanvil.packetforge.protocol.GeneratedWireCodecs"), table + "_payloads");
+        Expression entryCodec = JavaAst.staticCall(
+                "WireCodecs",
+                "list",
+                JavaAst.staticCall("ActionSetCodecs", "entry", JavaAst.name("actions"), payloads),
+                JavaAst.qualified("Integer.MAX_VALUE"));
+        BlockStmt decoder = JavaAst.block(
+                JavaAst.localStatement(
+                        "var",
+                        "actions",
+                        JavaAst.call(JavaAst.expression(mask.codec()), "decode", JavaAst.name("input"))),
+                JavaAst.localStatement("var", "entries", JavaAst.call(entryCodec, "decode", JavaAst.name("input"))),
+                JavaAst.returnValue(JavaAst.object(generated, JavaAst.name("actions"), JavaAst.name("entries"))));
+        BlockStmt encoder = JavaAst.block(
+                JavaAst.localStatement("var", "actions", JavaAst.call(JavaAst.name("value"), "actions")),
+                JavaAst.expressionStatement(JavaAst.call(
+                        JavaAst.expression(mask.codec()), "encode", JavaAst.name("output"), JavaAst.name("actions"))),
+                JavaAst.expressionStatement(JavaAst.call(
+                        entryCodec, "encode", JavaAst.name("output"), JavaAst.call(JavaAst.name("value"), "entries"))));
         return new ProgramLowerer.Lowered(
                 List.of(
                         new Field("actions", "EnumSet<" + enumName + ">", mask, mask),

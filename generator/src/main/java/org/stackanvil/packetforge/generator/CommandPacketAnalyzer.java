@@ -7,6 +7,7 @@ import com.github.javaparser.ast.body.ConstructorDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.RecordDeclaration;
 import com.github.javaparser.ast.expr.*;
+import com.github.javaparser.ast.stmt.Statement;
 import java.util.List;
 import org.stackanvil.packetforge.generator.Analyzer.Field;
 import org.stackanvil.packetforge.generator.Analyzer.Wire;
@@ -14,7 +15,7 @@ import org.stackanvil.packetforge.generator.AstPattern.Bindings;
 
 /** Recognizes command node flags, registry payloads, and the two graph validation passes. */
 final class CommandPacketAnalyzer {
-    record Lowered(List<Field> fields, List<String> validations) {}
+    record Lowered(List<Field> fields, List<Statement> validations) {}
 
     private static final AstPattern PACKET_CODEC = AstPattern.expression("""
             StreamCodec.composite(
@@ -166,7 +167,8 @@ final class CommandPacketAnalyzer {
                 List.of(
                         new Field("entries", "List<" + entry.name() + ">", entries, entries),
                         new Field("rootIndex", "int", root, root)),
-                List.of("CommandTreeCodecs.validate(entries);"));
+                List.of(JavaAst.expressionStatement(
+                        JavaAst.staticCall("CommandTreeCodecs", "validate", JavaAst.name("entries")))));
     }
 
     // The branch flags define each stub's role. Follow the selected codecs instead of guessing class names.

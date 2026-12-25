@@ -4,12 +4,14 @@ import com.github.javaparser.JavaParser;
 import com.github.javaparser.ParseResult;
 import com.github.javaparser.ParserConfiguration;
 import com.github.javaparser.ast.Node;
+import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.FieldAccessExpr;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.MethodReferenceExpr;
 import com.github.javaparser.ast.expr.NameExpr;
 import com.github.javaparser.ast.expr.TypeExpr;
+import com.github.javaparser.ast.stmt.Statement;
 import com.github.javaparser.ast.type.ClassOrInterfaceType;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -41,15 +43,12 @@ final class JavaReferences {
                 "expression:" + source, ignored -> collect(parsed(parser.parseExpression(source), source)));
     }
 
-    Set<SchemaReference> statements(String source) {
-        if (source.isBlank()) return Set.of();
-        return cache.computeIfAbsent(
-                "statements:" + source, ignored -> collect(parsed(parser.parseBlock("{" + source + "}"), source)));
+    Set<SchemaReference> statements(Statement statement) {
+        return Set.copyOf(collect(statement));
     }
 
-    Set<SchemaReference> member(String source) {
-        return cache.computeIfAbsent(
-                "member:" + source, ignored -> collect(parsed(parser.parseBodyDeclaration(source), source)));
+    Set<SchemaReference> member(MethodDeclaration method) {
+        return Set.copyOf(collect(method));
     }
 
     private Node parsed(ParseResult<? extends Node> result, String source) {

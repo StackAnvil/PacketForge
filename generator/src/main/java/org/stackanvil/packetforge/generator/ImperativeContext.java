@@ -1,5 +1,6 @@
 package org.stackanvil.packetforge.generator;
 
+import com.github.javaparser.ast.body.MethodDeclaration;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -17,7 +18,7 @@ final class ImperativeContext {
     final Set<String> reads = new TreeSet<>();
     final Set<String> writes = new TreeSet<>();
     final Map<String, String> originalTypes = new LinkedHashMap<>();
-    final Map<String, String> helperCode = new LinkedHashMap<>();
+    final Map<String, MethodDeclaration> helperCode = new LinkedHashMap<>();
     final Set<String> boundedArrayCounts = new HashSet<>();
     final Map<String, String> localTypes = new HashMap<>();
     String valueName = "value";
