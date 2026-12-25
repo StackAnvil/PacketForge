@@ -96,20 +96,8 @@ final class PolymorphicConstructorAnalyzer {
         arguments.add(input);
         if (!factory.getArguments().stream().map(Object::toString).toList().equals(arguments))
             throw new Unsupported("Polymorphic factory transforms its header arguments");
-        var constructors = enumeration.getConstructors();
-        if (constructors.size() != 1
-                || constructors.getFirst().getParameters().size() != 1
-                || constructors.getFirst().getBody().getStatements().size() != 1
-                || !constructors
-                        .getFirst()
-                        .getBody()
-                        .getStatement(0)
-                        .toString()
-                        .equals("this."
-                                + constructorField.getNameAsString()
-                                + " = "
-                                + constructors.getFirst().getParameter(0).getNameAsString()
-                                + ";")) throw new Unsupported("Enum transforms its constructor function");
+        EnumDispatch.captures(enumeration, constructorField.getNameAsString());
+
         var baseConstructors = source.declaration().getMembers().stream()
                 .filter(m -> m instanceof ConstructorDeclaration c
                         && c.getParameters().size() == header.size() + 1)
@@ -119,17 +107,7 @@ final class PolymorphicConstructorAnalyzer {
         var base = baseConstructors.getFirst();
         List<String> baseFields = new ArrayList<>(header);
         baseFields.add(typeField.getNameAsString());
-        if (base.getBody().getStatements().size() != baseFields.size())
-            throw new Unsupported("Polymorphic base constructor has extra behavior");
-        for (int i = 0; i < baseFields.size(); i++)
-            if (!base.getBody()
-                    .getStatement(i)
-                    .toString()
-                    .equals("this."
-                            + baseFields.get(i)
-                            + " = "
-                            + base.getParameter(i).getNameAsString()
-                            + ";")) throw new Unsupported("Polymorphic base constructor transforms its fields");
+        EnumDispatch.captures(base, baseFields);
         List<DispatchCase> cases = new ArrayList<>();
         for (var constant : enumeration.getEntries()) {
             if (constant.getArguments().size() != 1
@@ -205,42 +183,13 @@ final class PolymorphicConstructorAnalyzer {
         }
         Wire key = analyzer.read(keyRead, input, source);
         String name = "dispatch_" + Integer.toUnsignedString((enumName + "#constructors").hashCode());
-        String entries = String.join(
-                ", ",
-                cases.stream()
-                        .map(c -> "java.util.Map.entry("
-                                + key.type()
-                                + "."
-                                + c.key()
-                                + ", (PacketCodec<?>) "
-                                + c.value().codec()
-                                + ")")
-                        .toList());
-        Wire implementation = new Wire(
-                "org.stackanvil.packetforge.commons.Variant<" + key.type() + ">",
-                "WireCodecs.dispatch("
-                        + key.codec()
-                        + ", java.util.Map.<"
-                        + key.type()
-                        + ", PacketCodec<?>>ofEntries("
-                        + entries
-                        + "))",
-                "dispatch:" + name);
-        analyzer.dispatches.put(
+        Wire wire = EnumDispatch.register(
+                analyzer,
                 name,
-                new Dispatch(
-                        name,
-                        key,
-                        List.copyOf(cases),
-                        enumName,
-                        "enum-constructor:" + constructorField.getNameAsString() + ":" + contents.getNameAsString(),
-                        implementation,
-                        "",
-                        ""));
-        Wire wire = new Wire(
-                implementation.type(),
-                "org.stackanvil.packetforge.protocol.GeneratedWireCodecs." + name,
-                implementation.shape());
+                key,
+                cases,
+                enumName,
+                "enum-constructor:" + constructorField.getNameAsString() + ":" + contents.getNameAsString());
         fields.add(new Field("contents", source.name(), wire, wire));
         return List.copyOf(fields);
     }

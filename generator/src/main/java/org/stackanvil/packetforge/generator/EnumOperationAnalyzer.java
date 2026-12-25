@@ -38,93 +38,33 @@ final class EnumOperationAnalyzer {
                                 && decoder.getScope() instanceof NameExpr);
     }
 
+    private static final AstPattern TAG = AstPattern.statement("$Type $tag = $input.readEnum($Enum.class);");
+    private static final AstPattern READ = AstPattern.statement("this.$field = $tag.$decoder.decode($input);");
+    private static final AstPattern WRITE_TAG = AstPattern.statement("$output.writeEnum(this.$field.$getter());");
+    private static final AstPattern WRITE = AstPattern.statement("this.$field.$writer($output);");
+
     List<Field> lower(Expression codec, SourceIndex.Source source) {
-        if (!(codec instanceof MethodCallExpr call)
-                || call.getArguments().size() != 2
-                || !(call.getArgument(0) instanceof MethodReferenceExpr writer)
-                || !(call.getArgument(1) instanceof MethodReferenceExpr reader)
-                || !reader.getIdentifier().equals("new")
-                || !analyzer.index.resolve(reader.getScope().toString(), source).equals(source.name())
-                || !analyzer.index.resolve(writer.getScope().toString(), source).equals(source.name()))
-            throw new Unsupported("Not an enum operation codec");
-        var constructors = source.declaration().getMembers().stream()
-                .filter(m -> m instanceof ConstructorDeclaration c
-                        && c.getParameters().size() == 1
-                        && c.getParameter(0).getTypeAsString().endsWith("ByteBuf"))
-                .map(m -> (ConstructorDeclaration) m)
-                .toList();
-        var writers = source.declaration().getMethodsByName(writer.getIdentifier());
-        if (constructors.size() != 1
-                || writers.size() != 1
-                || writers.getFirst().isStatic()
-                || writers.getFirst().getParameters().size() != 1
-                || writers.getFirst().getBody().isEmpty())
-            throw new Unsupported("Ambiguous enum operation entry points");
-        var constructor = constructors.getFirst();
-        var write = writers.getFirst();
-        String input = constructor.getParameter(0).getNameAsString(),
-                output = write.getParameter(0).getNameAsString();
-        var statements = constructor.getBody().getStatements();
-        var encoded = write.getBody().get().getStatements();
+        var methods = CodecMethods.member(codec, source, analyzer.index);
+        if (!methods.constructor()) throw new Unsupported("Expected a packet buffer constructor");
+        String input = methods.input(), output = methods.output();
+
+        var statements = methods.read().getStatements();
+        var encoded = methods.write().getStatements();
         int prefix = statements.size() - 2;
-        if (prefix < 0
-                || encoded.size() != prefix + 2
-                || !(statements.get(prefix) instanceof ExpressionStmt declaration)
-                || !(declaration.getExpression() instanceof VariableDeclarationExpr variables)
-                || variables.getVariables().size() != 1)
+        if (prefix < 0 || encoded.size() != statements.size())
             throw new Unsupported("Unknown enum operation reader structure");
-        var variable = variables.getVariable(0);
-        var keyRead = variable.getInitializer().orElseThrow(() -> new Unsupported("Missing operation discriminator"));
-        if (!(keyRead instanceof MethodCallExpr keyCall)
-                || !keyCall.getNameAsString().equals("readEnum")
-                || !keyCall.getScope().map(Object::toString).orElse("").equals(input)
-                || keyCall.getArguments().size() != 1
-                || !(keyCall.getArgument(0) instanceof ClassExpr keyClass))
-            throw new Unsupported("Operation discriminator is not an ordinal enum");
-        String enumName = analyzer.index.resolve(keyClass.getTypeAsString(), source);
+        var tag = TAG.require(
+                statements.get(prefix), AstPattern.bindings().withName("input", input), "Expected enum discriminator");
+        var read = READ.require(statements.getLast().orElseThrow(), tag, "Unknown enum decoder invocation");
+        var write =
+                WRITE_TAG.require(encoded.get(prefix), read.withName("output", output), "Unknown discriminator writer");
+        var layout = WRITE.require(encoded.getLast().orElseThrow(), write, "Unknown virtual operation writer");
+        String field = layout.name("field"), decoder = layout.name("decoder"), writer = layout.name("writer");
+        String enumName = analyzer.index.resolve(tag.type("Enum").asString(), source);
         var enumSource = analyzer.index.source(enumName);
         if (!(enumSource.declaration() instanceof EnumDeclaration enumeration))
-            throw new Unsupported("Operation discriminator is not an enum");
-        if (!(statements.get(statements.size() - 1) instanceof ExpressionStmt assignment)
-                || !(assignment.getExpression() instanceof AssignExpr assigned)
-                || assigned.getOperator() != AssignExpr.Operator.ASSIGN
-                || !(assigned.getTarget() instanceof FieldAccessExpr target)
-                || !(target.getScope() instanceof ThisExpr)
-                || !(assigned.getValue() instanceof MethodCallExpr decoded)
-                || !decoded.getNameAsString().equals("decode")
-                || !decoded.getArguments().toString().equals("[" + input + "]")
-                || !(decoded.getScope().orElse(null) instanceof FieldAccessExpr decoder)
-                || !decoder.getScope().toString().equals(variable.getNameAsString()))
-            throw new Unsupported("Unknown enum decoder invocation");
-        String field = target.getNameAsString();
-        if (!(encoded.get(prefix) instanceof ExpressionStmt keyStatement)
-                || !(keyStatement.getExpression() instanceof MethodCallExpr keyWrite)
-                || !keyWrite.getNameAsString().equals("writeEnum")
-                || !keyWrite.getScope().map(Object::toString).orElse("").equals(output)
-                || keyWrite.getArguments().size() != 1
-                || !(keyWrite.getArgument(0) instanceof MethodCallExpr getter)
-                || !getter.getScope().map(Object::toString).orElse("").equals("this." + field)
-                || !getter.getArguments().isEmpty())
-            throw new Unsupported("Unknown enum operation discriminator writer");
-        if (!(encoded.get(encoded.size() - 1) instanceof ExpressionStmt payloadStatement)
-                || !(payloadStatement.getExpression() instanceof MethodCallExpr payloadWrite)
-                || !payloadWrite.getScope().map(Object::toString).orElse("").equals("this." + field)
-                || !payloadWrite.getArguments().toString().equals("[" + output + "]"))
-            throw new Unsupported("Unknown virtual operation writer");
-        var enumConstructors = enumeration.getConstructors();
-        if (enumConstructors.size() != 1
-                || enumConstructors.getFirst().getParameters().size() != 1
-                || enumConstructors.getFirst().getBody().getStatements().size() != 1
-                || !enumConstructors
-                        .getFirst()
-                        .getBody()
-                        .getStatement(0)
-                        .toString()
-                        .equals("this."
-                                + decoder.getNameAsString()
-                                + " = "
-                                + enumConstructors.getFirst().getParameter(0).getNameAsString()
-                                + ";")) throw new Unsupported("Enum transforms its decoder constructor argument");
+            throw new Unsupported("Expected an enum");
+        EnumDispatch.captures(enumeration, decoder);
         List<Field> fields = new ArrayList<>();
         for (int i = 0; i < prefix; i++) {
             if (!(statements.get(i) instanceof ExpressionStmt entry)
@@ -135,13 +75,35 @@ final class EnumOperationAnalyzer {
                     || !(encoded.get(i) instanceof ExpressionStmt e)
                     || !(e.getExpression() instanceof MethodCallExpr operation))
                 throw new Unsupported("Unknown operation prefix layout");
-            Wire read = analyzer.read(a.getValue(), input, source);
-            Wire written = analyzer.write(operation, output, f.getNameAsString(), read, source);
-            if (!read.type().equals(written.type()) || !read.shape().equals(written.shape()))
+            Wire prefixRead = analyzer.read(a.getValue(), input, source);
+            Wire written = analyzer.write(operation, output, f.getNameAsString(), prefixRead, source);
+            if (!prefixRead.type().equals(written.type()) || !prefixRead.shape().equals(written.shape()))
                 throw new Unsupported("Operation prefix wire mismatch");
-            fields.add(
-                    new Field(f.getNameAsString(), Analyzer.declaredType(f.getNameAsString(), source), read, written));
+            fields.add(new Field(
+                    f.getNameAsString(), Analyzer.declaredType(f.getNameAsString(), source), prefixRead, written));
         }
+
+        var cases = payloads(enumeration, enumSource, layout.name("getter"), writer);
+        var keyRead = statements
+                .get(prefix)
+                .asExpressionStmt()
+                .getExpression()
+                .asVariableDeclarationExpr()
+                .getVariable(0)
+                .getInitializer()
+                .orElseThrow();
+        Wire key = analyzer.read(keyRead, input, source);
+        String name = "dispatch_" + Integer.toUnsignedString((enumName + "#operations").hashCode());
+
+        Wire wire =
+                EnumDispatch.register(analyzer, name, key, cases, enumName, "enum-decoder:" + decoder + ":" + writer);
+        fields.add(new Field(field, Analyzer.declaredType(field, source), wire, wire));
+        return List.copyOf(fields);
+    }
+
+    private List<DispatchCase> payloads(
+            EnumDeclaration enumeration, SourceIndex.Source enumSource, String getter, String writer) {
+        String enumName = enumSource.name();
         List<DispatchCase> cases = new ArrayList<>();
         for (var constant : enumeration.getEntries()) {
             if (constant.getArguments().size() != 1) throw new Unsupported("Unknown operation decoder arguments");
@@ -151,16 +113,10 @@ final class EnumOperationAnalyzer {
                     && reference.getIdentifier().equals("new")) {
                 String owner = analyzer.index.resolve(reference.getScope().toString(), enumSource);
                 var operation = analyzer.index.source(owner);
-                verifyTypeGetter(
-                        operation.declaration(),
-                        getter.getNameAsString(),
-                        enumName,
-                        constant.getNameAsString(),
-                        operation);
+                verifyTypeGetter(operation.declaration(), getter, enumName, constant.getNameAsString(), operation);
                 var model = analyzer.model(owner);
                 payload = new Wire(model.generatedName(), model.generatedName() + ".CODEC", "model:" + owner);
-                if (!payloadWrite.getNameAsString().equals("write"))
-                    throw new Unsupported("Operation model has a different writer");
+                if (!writer.equals("write")) throw new Unsupported("Operation model has a different writer");
             } else if (argument instanceof LambdaExpr lambda
                     && lambda.getParameters().size() == 1
                     && lambda.getBody() instanceof ExpressionStmt expression
@@ -179,14 +135,14 @@ final class EnumOperationAnalyzer {
                 var members = anonymous.getAnonymousClassBody().get();
                 var getters = members.stream()
                         .filter(m -> m instanceof MethodDeclaration d
-                                && d.getNameAsString().equals(getter.getNameAsString()))
+                                && d.getNameAsString().equals(getter))
                         .map(m -> (MethodDeclaration) m)
                         .toList();
                 if (getters.size() != 1) throw new Unsupported("Missing singleton operation type");
                 verifyReturn(getters.getFirst(), enumName, constant.getNameAsString(), owner);
                 var methods = members.stream()
                         .filter(m -> m instanceof MethodDeclaration d
-                                && d.getNameAsString().equals(payloadWrite.getNameAsString()))
+                                && d.getNameAsString().equals(writer))
                         .map(m -> (MethodDeclaration) m)
                         .toList();
                 if (methods.size() != 1
@@ -198,46 +154,7 @@ final class EnumOperationAnalyzer {
             } else throw new Unsupported("Unknown enum operation constructor decoder");
             cases.add(new DispatchCase(constant.getNameAsString(), payload));
         }
-        Wire key = analyzer.read(keyRead, input, source);
-        String name = "dispatch_" + Integer.toUnsignedString((enumName + "#operations").hashCode());
-        String entries = String.join(
-                ", ",
-                cases.stream()
-                        .map(c -> "java.util.Map.entry("
-                                + key.type()
-                                + "."
-                                + c.key()
-                                + ", (PacketCodec<?>) "
-                                + c.value().codec()
-                                + ")")
-                        .toList());
-        Wire implementation = new Wire(
-                "org.stackanvil.packetforge.commons.Variant<" + key.type() + ">",
-                "WireCodecs.dispatch("
-                        + key.codec()
-                        + ", java.util.Map.<"
-                        + key.type()
-                        + ", PacketCodec<?>>ofEntries("
-                        + entries
-                        + "))",
-                "dispatch:" + name);
-        analyzer.dispatches.put(
-                name,
-                new Dispatch(
-                        name,
-                        key,
-                        List.copyOf(cases),
-                        enumName,
-                        "enum-decoder:" + decoder.getNameAsString() + ":" + payloadWrite.getNameAsString(),
-                        implementation,
-                        "",
-                        ""));
-        Wire wire = new Wire(
-                implementation.type(),
-                "org.stackanvil.packetforge.protocol.GeneratedWireCodecs." + name,
-                implementation.shape());
-        fields.add(new Field(field, Analyzer.declaredType(field, source), wire, wire));
-        return List.copyOf(fields);
+        return cases;
     }
 
     private void verifyTypeGetter(

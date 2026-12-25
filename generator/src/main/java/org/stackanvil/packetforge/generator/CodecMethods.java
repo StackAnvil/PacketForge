@@ -13,6 +13,25 @@ import org.stackanvil.packetforge.generator.SourceIndex.Unsupported;
  * The bodies belong to the source tree. Clone them before rewriting statements.
  */
 record CodecMethods(BlockStmt read, BlockStmt write, String input, String output, String value, boolean constructor) {
+
+    /** Resolve a packet's own instance writer and its constructor or static reader. */
+    static CodecMethods member(Expression codec, SourceIndex.Source source, SourceIndex index) {
+        if (!(codec instanceof MethodCallExpr call) || !call.getNameAsString().equals("codec") || !accepts(call))
+            throw new Unsupported("Expected packet codec references");
+        for (var argument : call.getArguments())
+            if (!index.resolve(argument.asMethodReferenceExpr().getScope().toString(), source)
+                    .equals(source.name())) throw new Unsupported("Packet codec refers to a different owner");
+        var reader =
+                bufferMethod(source, call.getArgument(1).asMethodReferenceExpr().getIdentifier(), 1);
+        var writer =
+                bufferMethod(source, call.getArgument(0).asMethodReferenceExpr().getIdentifier(), 1);
+        if (!(writer instanceof MethodDeclaration method)
+                || method.isStatic()
+                || reader instanceof MethodDeclaration factory && !factory.isStatic())
+            throw new Unsupported("Expected an instance writer and constructor or static reader");
+        return pair(reader, writer);
+    }
+
     static boolean accepts(Expression codec) {
         return codec instanceof ObjectCreationExpr anonymous
                         && anonymous.getAnonymousClassBody().isPresent()

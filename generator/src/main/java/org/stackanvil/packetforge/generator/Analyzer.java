@@ -212,18 +212,6 @@ final class Analyzer {
             Map.entry("UUID", "UUID_CODEC:java.util.UUID"),
             Map.entry("Identifier", "IDENTIFIER:net.kyori.adventure.key.Key"),
             Map.entry("BlockPos", "BLOCK_POSITION:org.stackanvil.packetforge.commons.BlockPosition"));
-    private static final Map<String, String> CODEC_SCALARS = Map.ofEntries(
-            Map.entry("BOOL", "Boolean"),
-            Map.entry("BYTE", "Byte"),
-            Map.entry("SHORT", "Short"),
-            Map.entry("UNSIGNED_SHORT", "UnsignedShort"),
-            Map.entry("INT", "Int"),
-            Map.entry("LONG", "Long"),
-            Map.entry("FLOAT", "Float"),
-            Map.entry("DOUBLE", "Double"),
-            Map.entry("VAR_INT", "VarInt"),
-            Map.entry("VAR_LONG", "VarLong"),
-            Map.entry("CONTAINER_ID", "ContainerId"));
     final SourceIndex index;
     private final Path root;
     final Map<String, Model> models = new TreeMap<>();
@@ -864,7 +852,7 @@ final class Analyzer {
         throw new Unsupported("Unsupported buffer write: " + shortText(call));
     }
 
-    private Wire either(Wire left, Wire right) {
+    static Wire either(Wire left, Wire right) {
         return new Wire(
                 "org.stackanvil.packetforge.commons.Either<" + boxed(left.type()) + ", " + boxed(right.type()) + ">",
                 "WireCodecs.either(" + left.codec() + ", " + right.codec() + ")",
@@ -1142,8 +1130,7 @@ final class Analyzer {
         return expression;
     }
 
-    private static final Wire VECTOR =
-            new Wire("org.stackanvil.packetforge.commons.Vector3", "VectorCodecs.DOUBLE", "VECTOR3");
+    static final Wire VECTOR = new Wire("org.stackanvil.packetforge.commons.Vector3", "VectorCodecs.DOUBLE", "VECTOR3");
     private static final AstPattern READ_VECTOR =
             AstPattern.expression("new $Vector($in.readDouble(), $in.readDouble(), $in.readDouble())");
     private static final AstPattern WRITE_VECTOR = AstPattern.statement("""
@@ -1225,136 +1212,7 @@ final class Analyzer {
             var operation = CodecMethods.of(anonymous).bufferRead();
             return read(operation, "input", source);
         }
-        if (expression instanceof FieldAccessExpr access) {
-            String owner = index.resolve(access.getScope().toString(), source);
-            String field = access.getNameAsString();
-            if (owner.equals("net.minecraft.network.codec.ByteBufCodecs")) {
-                if (CODEC_SCALARS.containsKey(field)) return scalar(CODEC_SCALARS.get(field));
-                if (Set.of("TAG", "TRUSTED_TAG").contains(field))
-                    return new Wire("org.stackanvil.packetforge.commons.NbtTag", "NbtCodecs." + field, "NBT");
-                if (Set.of("COMPOUND_TAG", "TRUSTED_COMPOUND_TAG").contains(field))
-                    return new Wire(
-                            "org.stackanvil.packetforge.commons.NbtTag.Compound",
-                            field.equals("COMPOUND_TAG")
-                                    ? "NbtCodecs.COMPOUND"
-                                    : "NbtCodecs.compound(Integer.MAX_VALUE, 512, false)",
-                            "NBT_COMPOUND");
-                if (field.equals("OPTIONAL_COMPOUND_TAG"))
-                    return new Wire(
-                            "java.util.Optional<org.stackanvil.packetforge.commons.NbtTag.Compound>",
-                            "NbtCodecs.OPTIONAL_COMPOUND",
-                            "optional<NBT_COMPOUND>");
-                if (field.equals("OPTIONAL_VAR_INT"))
-                    return new Wire("java.util.OptionalInt", "WireCodecs.OPTIONAL_VAR_INT", "OPTIONAL_VAR_INT");
-                if (field.equals("X509_XDH_PUBLIC_KEY"))
-                    return new Wire("java.security.PublicKey", "CryptoCodecs.XDH_PUBLIC_KEY", "X509_XDH_PUBLIC_KEY");
-                if (field.equals("PUBLIC_KEY") || field.equals("X509_RSA_PUBLIC_KEY"))
-                    return new Wire("java.security.PublicKey", "CryptoCodecs.PUBLIC_KEY", "PUBLIC_KEY");
-                if (field.equals("GAME_PROFILE_PROPERTIES"))
-                    return new Wire(
-                            "java.util.List<org.stackanvil.packetforge.commons.ProfileProperty>",
-                            "WireCodecs.list(ProfileProperty.CODEC, 16)",
-                            "list<PROFILE_PROPERTY>");
-                if (field.equals("LONG_ARRAY")) return scalar("LongArray");
-                if (field.equals("RGB_COLOR"))
-                    return new Wire(
-                            "int",
-                            "WireCodecs.of(b -> 0xff000000 | b.readUnsignedMedium(), (b, v) -> b.writeMedium(v))",
-                            "RGB_COLOR");
-                if (field.equals("ROTATION_BYTE"))
-                    return new Wire("float", "VectorCodecs.ROTATION_BYTE", "ROTATION_BYTE");
-                if (field.equals("VECTOR3F"))
-                    return new Wire(
-                            "org.stackanvil.packetforge.commons.FloatVector3", "VectorCodecs.FLOAT", "VECTOR3F");
-                if (field.equals("QUATERNIONF"))
-                    return new Wire(
-                            "org.stackanvil.packetforge.commons.Quaternion", "VectorCodecs.QUATERNION", "QUATERNIONF");
-                if (field.equals("BIT_SET")) return new Wire("java.util.BitSet", "WireCodecs.BIT_SET", "BIT_SET");
-                if (field.equals("STRING_UTF8")) return string("32767");
-                if (field.equals("BYTE_ARRAY"))
-                    return new Wire("byte[]", "WireCodecs.byteArray(Integer.MAX_VALUE)", "byteArray");
-            }
-            if (owner.equals("net.minecraft.resources.Identifier") && field.equals("STREAM_CODEC"))
-                return scalar("Identifier");
-            if (owner.equals("net.minecraft.core.UUIDUtil") && field.equals("STREAM_CODEC")) return scalar("UUID");
-            if (owner.equals("net.minecraft.core.BlockPos") && field.equals("STREAM_CODEC")) return scalar("BlockPos");
-            if (owner.equals("net.minecraft.world.phys.Vec3")) {
-                if (field.equals("STREAM_CODEC")) return VECTOR;
-                if (field.equals("LP_STREAM_CODEC"))
-                    return new Wire(VECTOR.type(), "VectorCodecs.LOW_PRECISION", "LP_VECTOR3");
-            }
-            if (owner.equals("net.minecraft.world.level.ChunkPos") && field.equals("STREAM_CODEC"))
-                return scalar("ChunkPos");
-            if (owner.equals("net.minecraft.resources.ResourceKey") && field.equals("REGISTRY_STREAM_CODEC"))
-                return scalar("Identifier");
-            if (owner.equals("net.minecraft.core.component.DataComponentType") && field.equals("STREAM_CODEC"))
-                return new Wire("int", "WireCodecs.VAR_INT", "REGISTRY:Registries.DATA_COMPONENT_TYPE");
-            if (owner.equals("net.minecraft.core.component.TypedDataComponent") && field.equals("STREAM_CODEC"))
-                return componentTable();
-            if (owner.equals("net.minecraft.core.component.DataComponentPatch")
-                    && Set.of("STREAM_CODEC", "DELIMITED_STREAM_CODEC").contains(field)) {
-                Wire table = componentTable();
-                String name = table.shape().substring("dispatch:".length());
-                return new Wire(
-                        "org.stackanvil.packetforge.commons.ComponentPatch",
-                        "WireCodecs.lazy(() -> ComponentCodecs.patch(org.stackanvil.packetforge.protocol.GeneratedWireCodecs."
-                                + name
-                                + "_types(), "
-                                + field.equals("DELIMITED_STREAM_CODEC")
-                                + "))",
-                        "COMPONENT_PATCH:" + name);
-            }
-            if (owner.equals("net.minecraft.world.item.ItemStack")
-                    && Set.of("STREAM_CODEC", "OPTIONAL_STREAM_CODEC", "OPTIONAL_UNTRUSTED_STREAM_CODEC")
-                            .contains(field)) {
-                Wire patch = codec(
-                        new FieldAccessExpr(
-                                new NameExpr("net.minecraft.core.component.DataComponentPatch"),
-                                field.equals("OPTIONAL_UNTRUSTED_STREAM_CODEC")
-                                        ? "DELIMITED_STREAM_CODEC"
-                                        : "STREAM_CODEC"),
-                        source);
-                return new Wire(
-                        "org.stackanvil.packetforge.commons.ItemStack",
-                        "ComponentCodecs.itemStack(" + patch.codec() + ", " + !field.equals("STREAM_CODEC") + ")",
-                        "ITEM_STACK(" + field + ")<" + patch.shape() + ">");
-            }
-            if (owner.equals("net.minecraft.network.syncher.EntityDataSerializers")) {
-                if (field.equals("OPTIONAL_BLOCK_STATE_CODEC"))
-                    return new Wire("int", "WireCodecs.VAR_INT", "OPTIONAL_BLOCK_STATE_ID");
-                if (field.equals("OPTIONAL_UNSIGNED_INT_CODEC"))
-                    return new Wire("java.util.OptionalInt", "WireCodecs.OPTIONAL_VAR_INT", "OPTIONAL_VAR_INT");
-            }
-            var target = index.source(owner);
-            if (field.equals("STREAM_CODEC") && !(target.declaration() instanceof EnumDeclaration)) {
-                var streamCodec = target.findInitializer(field).orElse(null);
-                if (streamCodec instanceof MethodCallExpr call
-                        && call.getNameAsString().equals("of"))
-                    try {
-                        return new SentinelOptionalAnalyzer(this).lower(call, target);
-                    } catch (Unsupported notSentinel) {
-                    }
-                String alias = owner + "#stream-alias";
-                if (streamCodec != null && active.add(alias)) {
-                    try {
-                        return codec(streamCodec, target);
-                    } catch (Unsupported ignored) {
-                    } finally {
-                        active.remove(alias);
-                    }
-                }
-                Model nested = model(owner);
-                return new Wire(nested.generatedName(), nested.generatedName() + ".CODEC", "model:" + owner);
-            }
-            Expression initializer = target.initializer(field);
-            String key = owner + "." + field;
-            if (!active.add(key)) throw new Unsupported("Recursive codec alias: " + key);
-            try {
-                return codec(initializer, target);
-            } finally {
-                active.remove(key);
-            }
-        }
+        if (expression instanceof FieldAccessExpr access) return codecField(access, source);
         if (expression instanceof NameExpr name)
             return codec(
                     new FieldAccessExpr(new NameExpr(source.declaration().getNameAsString()), name.getNameAsString()),
@@ -1363,359 +1221,271 @@ final class Analyzer {
                 && unscoped.getScope().isEmpty()
                 && source.name().equals("net.minecraft.network.codec.ByteBufCodecs"))
             return codec(unscoped.clone().setScope(new NameExpr("ByteBufCodecs")), source);
-        if (expression instanceof MethodCallExpr call && call.getScope().isPresent()) {
-            String owner = call.getScope().get().toString();
-            String method = call.getNameAsString();
-            if (owner.equals("MinMaxBounds.Bounds")
-                    && method.equals("createStreamCodec")
-                    && call.getArguments().size() == 1) {
-                verifyBounds(index.source(index.resolve(owner, source)).method(method, 1));
-                Wire inner = codec(call.getArgument(0), source);
-                return new Wire(
-                        "org.stackanvil.packetforge.commons.NumericBounds<" + boxed(inner.type()) + ">",
-                        "NumericBounds.codec(" + inner.codec() + ")",
-                        "bounds<" + inner.shape() + ">");
-            }
-            if (owner.equals("EnumStreamCodec")
-                    && method.equals("custom")
-                    && call.getArguments().size() == 2
-                    && call.getArgument(0) instanceof MethodReferenceExpr writer
-                    && call.getArgument(1) instanceof MethodReferenceExpr reader
-                    && writer.getScope().equals(reader.getScope())) {
-                Wire result = enumSwitch(
-                        new MethodCallExpr(reader.getScope().clone(), reader.getIdentifier()),
-                        scalar("VarInt"),
-                        source);
-                if (!result.shape()
-                        .endsWith(":" + writer.getIdentifier() + ":"
-                                + scalar("VarInt").shape())) throw new Unsupported("Mismatched enum writer");
-                return result;
-            }
-            if (owner.equals("ByteBufCodecs")
-                    && (method.equals("enumCodec") || method.equals("sparseEnumCodec"))
-                    && (call.getArguments().size() == 3
-                            || method.equals("enumCodec") && call.getArguments().size() == 2)
-                    && call.getArgument(0) instanceof ClassExpr type) {
-                var target = index.source(index.resolve(type.getType().asString(), source));
-                if (!(target.declaration() instanceof EnumDeclaration)) throw new Unsupported("Expected enum class");
-                return mappedEnum(
-                        target,
-                        enumIdField(call.getArgument(1), target),
-                        method.equals("sparseEnumCodec"),
-                        call.getArguments().size() == 3
-                                ? call.getArgument(2)
-                                : new FieldAccessExpr(new NameExpr("ByIdMap.OutOfBoundsStrategy"), "ZERO"));
-            }
-            if (owner.equals("CustomPacketPayload")
-                    && method.equals("codec")
-                    && call.getArguments().size() == 2
-                    && call.getArgument(0) instanceof LambdaExpr)
-                return new CustomPayloadAnalyzer(this).lower(call, source);
-            if (owner.equals("ByteBufCodecs")) {
-                if (Set.of("fromCodec", "fromCodecTrusted", "fromCodecWithRegistries", "fromCodecWithRegistriesTrusted")
-                                .contains(method)
-                        && !call.getArguments().isEmpty()) {
-                    var text = TextWire.nbt(call.getArgument(0), source, index, method.contains("Trusted"));
-                    if (text.isPresent()) return text.get();
-                    return new Wire(
-                            "org.stackanvil.packetforge.commons.NbtTag",
-                            method.contains("Trusted") ? "NbtCodecs.TRUSTED_TAG" : "NbtCodecs.TAG",
-                            "NBT:" + source.name() + "#" + call.getArgument(0));
-                }
-                if (method.equals("optionalTagCodec") && call.getArguments().size() == 1) {
-                    String quota = "2097152", depth = "512";
-                    if (call.getArgument(0) instanceof LambdaExpr lambda
-                            && lambda.getBody() instanceof ExpressionStmt body
-                            && body.getExpression() instanceof ObjectCreationExpr accounter
-                            && accounter.getTypeAsString().equals("NbtAccounter")
-                            && accounter.getArguments().size() == 2) {
-                        quota = integer(accounter.getArgument(0), source);
-                        depth = integer(accounter.getArgument(1), source);
-                    }
-                    return new Wire(
-                            "java.util.Optional<org.stackanvil.packetforge.commons.NbtTag>",
-                            "NbtCodecs.optionalTag(" + quota + ", " + depth + ")",
-                            "optional<NBT>");
-                }
-                if (method.equals("fixedBitSet") && call.getArguments().size() == 1) {
-                    String bits = integer(call.getArgument(0), source);
-                    return new Wire(
-                            "java.util.BitSet", "WireCodecs.fixedBitSet(" + bits + ")", "FIXED_BITS(" + bits + ")");
-                }
-                if (method.equals("lenientJson") && call.getArguments().size() == 1)
-                    return new Wire(
-                            "com.google.gson.JsonElement",
-                            "JsonCodecs.json(" + integer(call.getArgument(0), source) + ")",
-                            "JSON");
-                if (method.equals("idMapper") && call.getArguments().size() == 1) return scalar("VarInt");
-                if (method.equals("idMapper") && call.getArguments().size() == 2)
-                    return source.declaration() instanceof EnumDeclaration
-                            ? enumIdMapper(call, source)
-                            : scalar("VarInt");
-                if (Set.of("registry", "holderRegistry").contains(method)
-                        && call.getArguments().size() == 1)
-                    return new Wire("int", "WireCodecs.VAR_INT", "REGISTRY:" + call.getArgument(0));
-                if (method.equals("holderSet") && call.getArguments().size() == 1)
-                    return new Wire(
-                            "org.stackanvil.packetforge.commons.HolderSet",
-                            "WireCodecs.HOLDER_SET",
-                            "HOLDER_SET:" + call.getArgument(0));
-                if (method.equals("holder") && call.getArguments().size() == 2) {
-                    Wire direct = codec(call.getArgument(1), source);
-                    return new Wire(
-                            "org.stackanvil.packetforge.commons.RegistryValue<" + boxed(direct.type()) + ">",
-                            "WireCodecs.registryValue(" + direct.codec() + ")",
-                            "holder(" + call.getArgument(0) + ")<" + direct.shape() + ">");
-                }
-                if (method.equals("stringUtf8") && call.getArguments().size() == 1)
-                    return string(integer(call.getArgument(0), source));
-                if (method.equals("fixedSizeByteArray") && call.getArguments().size() == 1)
-                    return new Wire(
-                            "byte[]",
-                            "WireCodecs.fixedBytes(" + integer(call.getArgument(0), source) + ")",
-                            "fixedBytes:" + integer(call.getArgument(0), source));
-                if (method.equals("byteArray") && call.getArguments().size() == 1)
-                    return new Wire(
-                            "byte[]",
-                            "WireCodecs.byteArray(" + integer(call.getArgument(0), source) + ")",
-                            "byteArray");
-                if (method.equals("optional") && call.getArguments().size() == 1)
-                    return container("optional", codec(call.getArgument(0), source), "Integer.MAX_VALUE");
-                if (method.equals("collection")
-                        && (call.getArguments().size() == 2
-                                || call.getArguments().size() == 3)
-                        && call.getArgument(0) instanceof MethodReferenceExpr factory)
-                    return container(
-                            factory.getScope().toString().contains("Set") ? "set" : "list",
-                            codec(call.getArgument(1), source),
-                            call.getArguments().size() == 3
-                                    ? integer(call.getArgument(2), source)
-                                    : "Integer.MAX_VALUE");
-                if (method.equals("map")
-                        && (call.getArguments().size() == 3
-                                || call.getArguments().size() == 4)) {
-                    Wire key = codec(call.getArgument(1), source), value = codec(call.getArgument(2), source);
-                    return new Wire(
-                            "java.util.Map<" + boxed(key.type()) + ", " + boxed(value.type()) + ">",
-                            "WireCodecs.map("
-                                    + key.codec()
-                                    + ", "
-                                    + value.codec()
-                                    + ", "
-                                    + (call.getArguments().size() == 4
-                                            ? integer(call.getArgument(3), source)
-                                            : "Integer.MAX_VALUE")
-                                    + ")",
-                            "map<" + key.shape() + "," + value.shape() + ">");
-                }
-                if (method.equals("either") && call.getArguments().size() == 2) {
-                    Wire left = codec(call.getArgument(0), source), right = codec(call.getArgument(1), source);
-                    return new Wire(
-                            "org.stackanvil.packetforge.commons.Either<"
-                                    + boxed(left.type())
-                                    + ", "
-                                    + boxed(right.type())
-                                    + ">",
-                            "WireCodecs.either(" + left.codec() + ", " + right.codec() + ")",
-                            "either<" + left.shape() + "," + right.shape() + ">");
-                }
-            }
-            if (method.equals("cast") && call.getArguments().isEmpty())
-                return codec(call.getScope().orElseThrow(), source);
-            if (owner.equals("StreamCodec")
-                    && method.equals("recursive")
-                    && call.getArguments().size() == 1
-                    && call.getArgument(0) instanceof LambdaExpr lambda
-                    && lambda.getParameters().size() == 1
-                    && lambda.getBody() instanceof ExpressionStmt statement) {
-                String generated = index.generated(source.name());
-                Wire reference =
-                        new Wire(generated, "WireCodecs.lazy(() -> " + generated + ".CODEC)", "model:" + source.name());
-                return codec(
-                        substitute(
-                                statement.getExpression(),
-                                Map.of(lambda.getParameter(0).getNameAsString(), bind(reference))),
-                        source);
-            }
-            if (owner.equals("ItemStack")
-                    && method.equals("validatedStreamCodec")
-                    && call.getArguments().size() == 1) {
-                Wire inner = codec(call.getArgument(0), source);
-                var item = index.source(index.resolve(owner, source));
-                var mapCodec = item.declaration()
-                        .getFieldByName("MAP_CODEC")
-                        .flatMap(f -> f.getVariable(0).getInitializer())
-                        .orElseThrow();
-                var bounds = mapCodec.findAll(MethodCallExpr.class).stream()
-                        .filter(c -> c.getNameAsString().equals("intRange")
-                                && c.getArguments().size() == 2
-                                && c.getParentNode().orElse(null) instanceof MethodCallExpr parent
-                                && parent.getNameAsString().equals("optionalAlwaysPresentFieldOf")
-                                && parent.getArguments().size() == 3
-                                && parent.getArgument(1).toString().equals("\"count\""))
-                        .toList();
-                if (bounds.size() != 1) throw new Unsupported("Item validation has no unambiguous count range");
-                return new Wire(
-                        inner.type(),
-                        "ComponentCodecs.validatedCount("
-                                + inner.codec()
-                                + ", "
-                                + integer(bounds.getFirst().getArgument(0), item)
-                                + ", "
-                                + integer(bounds.getFirst().getArgument(1), item)
-                                + ")",
-                        inner.shape(),
-                        item.name() + "#validatedStreamCodec:CODEC");
-            }
-            if (owner.equals("StreamCodec")
-                    && method.equals("unit")
-                    && call.getArguments().size() == 1)
-                return new Wire("org.stackanvil.packetforge.commons.Unit", "WireCodecs.UNIT", "UNIT");
-            if (method.equals("dispatch") && call.getArguments().size() == 2)
-                return new DispatchAnalyzer(this).lower(call, source);
-            if (owner.equals("StreamCodec") && method.equals("composite")) return compositeWire(call, source);
-            if (owner.equals("ResourceKey")
-                    && method.equals("streamCodec")
-                    && call.getArguments().size() == 1) return scalar("Identifier");
-            if (method.equals("map") && call.getArguments().size() == 2) {
-                String decode = call.getArgument(0).toString(),
-                        encode = call.getArgument(1).toString();
-                Wire inner = codec(call.getScope().get(), source);
-                if (decode.equals("Instant::ofEpochMilli")
-                        && encode.equals("Instant::toEpochMilli")
-                        && inner.shape().equals("LONG"))
-                    return new Wire("java.time.Instant", "WireCodecs.INSTANT", "INSTANT");
-                if (decode.equals("Short::intValue")
-                        && encode.equals("Integer::shortValue")
-                        && inner.shape().equals("SHORT"))
-                    return new Wire(
-                            "int",
-                            "WireCodecs.mapped(WireCodecs.SHORT, Short::intValue, Integer::shortValue)",
-                            "SHORT_AS_INT");
-                if (decode.equals("ResourceKey::createRegistryKey")
-                        && encode.equals("ResourceKey::identifier")
-                        && inner.shape().equals("IDENTIFIER")) return inner;
-                if (call.getArgument(0) instanceof MethodReferenceExpr factory
-                        && factory.getIdentifier().equals("new"))
-                    try {
-                        String targetName = index.resolve(factory.getScope().toString(), source);
-                        var target = index.source(targetName);
-                        String field = getterField(call.getArgument(1), target);
-                        String targetKey = codecVariants.getOrDefault(targetName, targetName);
-                        String targetGenerated = index.generated(targetName)
-                                + (targetKey.equals(targetName)
-                                        ? ""
-                                        : "_" + targetKey.substring(targetName.length() + 1));
-                        Model projected = new Model(
-                                targetKey,
-                                targetGenerated,
-                                List.of(new Field(field, declaredType(field, target), inner, inner)),
-                                List.of(),
-                                false,
-                                List.of(),
-                                null,
-                                factory.toString());
-                        Model existing = models.get(targetKey);
-                        if (existing != null && !existing.fields().equals(projected.fields()))
-                            throw new Unsupported("Conflicting mapped wire projections for " + targetName);
-                        models.putIfAbsent(targetKey, projected);
-                        return modelWire(models.get(targetKey));
-                    } catch (Unsupported domainProjection) {
-                    }
-                // StreamCodec.map changes the domain representation, not the bytes of its base
-                // codec.
-                return new Wire(
-                        inner.type(),
-                        inner.codec(),
-                        inner.shape(),
-                        source.name() + "#map(" + decode + ", " + encode + ")");
-            }
-            if (method.equals("apply") && call.getArguments().size() == 1) {
-                Wire inner = codec(call.getScope().get(), source);
-                Expression argument = call.getArgument(0);
-                if (argument instanceof MethodCallExpr length
-                        && length.getScope().map(Object::toString).orElse("").equals("ByteBufCodecs")
-                        && Set.of("lengthPrefixed", "registryFriendlyLengthPrefixed")
-                                .contains(length.getNameAsString())
-                        && length.getArguments().size() == 1) {
-                    String max = integer(length.getArgument(0), source);
-                    return new Wire(
-                            inner.type(),
-                            "WireCodecs.lengthPrefixed(" + inner.codec() + ", " + max + ")",
-                            "length(" + max + ")<" + inner.shape() + ">");
-                }
-                if (argument instanceof MethodCallExpr operation
-                        && operation.getScope().map(Object::toString).orElse("").equals("ByteBufCodecs")
-                        && operation.getNameAsString().equals("fromCodec")
-                        && operation.getArguments().size() == 2) {
-                    if (inner.type().equals("com.google.gson.JsonElement")) {
-                        var status = StatusWire.json(
-                                operation.getArgument(1), operation.getArgument(0), source, index, inner);
-                        if (status.isPresent()) return status.get();
-                    }
-                    var text = TextWire.nbt(operation.getArgument(1), source, index, false);
-                    if (text.isPresent() && inner.type().equals("com.google.gson.JsonElement"))
-                        return new Wire(
-                                text.get().type(),
-                                TextWire.codecs() + (text.get().type().endsWith(".Style") ? ".jsonStyle(" : ".json(")
-                                        + inner.codec() + ")",
-                                inner.shape() + ":" + operation.getArgument(1));
-                    return new Wire(inner.type(), inner.codec(), inner.shape() + ":" + operation.getArgument(1));
-                }
-                if (argument instanceof MethodCallExpr list
-                        && list.getScope().map(Object::toString).orElse("").equals("ByteBufCodecs")
-                        && list.getNameAsString().equals("list")
-                        && list.getArguments().size() <= 1)
-                    return container(
-                            "list",
-                            inner,
-                            list.getArguments().isEmpty() ? "Integer.MAX_VALUE" : integer(list.getArgument(0), source));
-                if (argument instanceof MethodCallExpr collection
-                        && collection
-                                .getScope()
-                                .map(Object::toString)
-                                .orElse("")
-                                .equals("ByteBufCodecs")) {
-                    if (collection.getNameAsString().equals("fixedSizeList")
-                            && collection.getArguments().size() == 1) {
-                        String size = integer(collection.getArgument(0), source);
-                        return new Wire(
-                                "java.util.List<" + boxed(inner.type()) + ">",
-                                "WireCodecs.fixedList(" + inner.codec() + ", " + size + ")",
-                                "fixedList(" + size + ")<" + inner.shape() + ">");
-                    }
-                    if (collection.getNameAsString().equals("collection")
-                            && (collection.getArguments().size() == 1
-                                    || collection.getArguments().size() == 2)
-                            && collection.getArgument(0) instanceof MethodReferenceExpr factory)
-                        return container(
-                                factory.getScope().toString().contains("Set") ? "set" : "list",
-                                inner,
-                                collection.getArguments().size() == 2
-                                        ? integer(collection.getArgument(1), source)
-                                        : "Integer.MAX_VALUE");
-                }
-                if (argument instanceof MethodReferenceExpr ref
-                        && ref.getScope().toString().equals("ByteBufCodecs")
-                        && ref.getIdentifier().equals("optional"))
-                    return container("optional", inner, "Integer.MAX_VALUE");
-            }
-        }
-        if (expression instanceof MethodCallExpr factory && factory.getScope().isPresent()) {
-            String identity = "factory:" + source.name() + "#" + expression;
-            if (active.add(identity))
-                try {
-                    return new StaticCodecResolver(this).factory(factory, source);
-                } catch (Unsupported unsupported) {
-                    throw new Unsupported("Unsupported stream codec: "
-                            + shortText(expression)
-                            + "; factory: "
-                            + unsupported.getMessage());
-                } finally {
-                    active.remove(identity);
-                }
-        }
+        if (expression instanceof MethodCallExpr call && call.getScope().isPresent()) return codecCall(call, source);
         throw new Unsupported("Unsupported stream codec: " + shortText(expression));
+    }
+
+    private Wire codecField(FieldAccessExpr access, SourceIndex.Source source) {
+        String owner = index.resolve(access.getScope().toString(), source);
+        String field = access.getNameAsString();
+        Wire known = CodecRules.constant(owner, field);
+        if (known != null) return known;
+        if (owner.equals("net.minecraft.core.component.TypedDataComponent") && field.equals("STREAM_CODEC"))
+            return componentTable();
+        if (owner.equals("net.minecraft.core.component.DataComponentPatch")
+                && Set.of("STREAM_CODEC", "DELIMITED_STREAM_CODEC").contains(field)) {
+            return componentPatch(field.equals("DELIMITED_STREAM_CODEC"));
+        }
+        if (owner.equals("net.minecraft.world.item.ItemStack")
+                && Set.of("STREAM_CODEC", "OPTIONAL_STREAM_CODEC", "OPTIONAL_UNTRUSTED_STREAM_CODEC")
+                        .contains(field)) {
+            Wire patch = componentPatch(field.equals("OPTIONAL_UNTRUSTED_STREAM_CODEC"));
+            return new Wire(
+                    "org.stackanvil.packetforge.commons.ItemStack",
+                    "ComponentCodecs.itemStack(" + patch.codec() + ", " + !field.equals("STREAM_CODEC") + ")",
+                    "ITEM_STACK(" + field + ")<" + patch.shape() + ">");
+        }
+        var target = index.source(owner);
+        if (field.equals("STREAM_CODEC") && !(target.declaration() instanceof EnumDeclaration)) {
+            var streamCodec = target.findInitializer(field).orElse(null);
+            if (streamCodec instanceof MethodCallExpr call
+                    && call.getNameAsString().equals("of"))
+                try {
+                    return new SentinelOptionalAnalyzer(this).lower(call, target);
+                } catch (Unsupported notSentinel) {
+                }
+            String alias = owner + "#stream-alias";
+            if (streamCodec != null && active.add(alias)) {
+                try {
+                    return codec(streamCodec, target);
+                } catch (Unsupported ignored) {
+                } finally {
+                    active.remove(alias);
+                }
+            }
+            Model nested = model(owner);
+            return new Wire(nested.generatedName(), nested.generatedName() + ".CODEC", "model:" + owner);
+        }
+        Expression initializer = target.initializer(field);
+        String key = owner + "." + field;
+        if (!active.add(key)) throw new Unsupported("Recursive codec alias: " + key);
+        try {
+            return codec(initializer, target);
+        } finally {
+            active.remove(key);
+        }
+    }
+
+    private Wire componentPatch(boolean delimited) {
+        Wire table = componentTable();
+        String name = table.shape().substring("dispatch:".length());
+        return new Wire(
+                "org.stackanvil.packetforge.commons.ComponentPatch",
+                "WireCodecs.lazy(() -> ComponentCodecs.patch(org.stackanvil.packetforge.protocol.GeneratedWireCodecs."
+                        + name
+                        + "_types(), "
+                        + delimited
+                        + "))",
+                "COMPONENT_PATCH:" + name);
+    }
+
+    /** Resolve syntax-only rules before inspecting declarations or evaluating a factory. */
+    private Wire codecCall(MethodCallExpr call, SourceIndex.Source source) {
+        var direct = CodecRules.match(call, this, source);
+        if (direct.isPresent()) return direct.get();
+        var owner = call.getScope().orElseThrow().toString();
+        String method = call.getNameAsString();
+        int arity = call.getArguments().size();
+        if (owner.equals("ByteBufCodecs")) {
+            Wire builtIn = bufferFactory(method, call, source);
+            if (builtIn != null) return builtIn;
+        }
+        if (owner.equals("StreamCodec")) {
+            if (method.equals("composite")) return compositeWire(call, source);
+            if (method.equals("recursive") && arity == 1) return recursiveCodec(call.getArgument(0), source);
+        }
+        if (method.equals("dispatch") && arity == 2) return new DispatchAnalyzer(this).lower(call, source);
+        if (method.equals("map") && arity == 2) return mappedCodec(call, source);
+        return domainFactory(call, source, owner, method);
+    }
+
+    private Wire domainFactory(MethodCallExpr call, SourceIndex.Source source, String owner, String method) {
+        if (owner.equals("MinMaxBounds.Bounds")
+                && method.equals("createStreamCodec")
+                && call.getArguments().size() == 1) {
+            verifyBounds(index.source(index.resolve(owner, source)).method(method, 1));
+            Wire inner = codec(call.getArgument(0), source);
+            return new Wire(
+                    "org.stackanvil.packetforge.commons.NumericBounds<" + boxed(inner.type()) + ">",
+                    "NumericBounds.codec(" + inner.codec() + ")",
+                    "bounds<" + inner.shape() + ">");
+        }
+        if (owner.equals("EnumStreamCodec")
+                && method.equals("custom")
+                && call.getArguments().size() == 2
+                && call.getArgument(0) instanceof MethodReferenceExpr writer
+                && call.getArgument(1) instanceof MethodReferenceExpr reader
+                && writer.getScope().equals(reader.getScope())) {
+            Wire result = enumSwitch(
+                    new MethodCallExpr(reader.getScope().clone(), reader.getIdentifier()), scalar("VarInt"), source);
+            if (!result.shape()
+                    .endsWith(":" + writer.getIdentifier() + ":"
+                            + scalar("VarInt").shape())) throw new Unsupported("Mismatched enum writer");
+            return result;
+        }
+        if (owner.equals("CustomPacketPayload")
+                && method.equals("codec")
+                && call.getArguments().size() == 2
+                && call.getArgument(0) instanceof LambdaExpr)
+            return new CustomPayloadAnalyzer(this).lower(call, source);
+        if (owner.equals("ItemStack")
+                && method.equals("validatedStreamCodec")
+                && call.getArguments().size() == 1) {
+            Wire inner = codec(call.getArgument(0), source);
+            var item = index.source(index.resolve(owner, source));
+            return validatedStack(inner, item);
+        }
+        return resolveFactory(call, source);
+    }
+
+    private Wire validatedStack(Wire inner, SourceIndex.Source item) {
+        var mapCodec = item.initializer("MAP_CODEC");
+        var bounds = mapCodec.findAll(MethodCallExpr.class).stream()
+                .filter(c -> c.getNameAsString().equals("intRange")
+                        && c.getArguments().size() == 2
+                        && c.getParentNode().orElse(null) instanceof MethodCallExpr parent
+                        && parent.getNameAsString().equals("optionalAlwaysPresentFieldOf")
+                        && parent.getArguments().size() == 3
+                        && parent.getArgument(1).toString().equals("\"count\""))
+                .toList();
+        if (bounds.size() != 1) throw new Unsupported("Item validation has no unambiguous count range");
+        return new Wire(
+                inner.type(),
+                "ComponentCodecs.validatedCount("
+                        + inner.codec()
+                        + ", "
+                        + integer(bounds.getFirst().getArgument(0), item)
+                        + ", "
+                        + integer(bounds.getFirst().getArgument(1), item)
+                        + ")",
+                inner.shape(),
+                item.name() + "#validatedStreamCodec:CODEC");
+    }
+
+    private Wire recursiveCodec(Expression argument, SourceIndex.Source source) {
+        if (!(argument instanceof LambdaExpr lambda)
+                || lambda.getParameters().size() != 1
+                || !(lambda.getBody() instanceof ExpressionStmt statement))
+            throw new Unsupported("Expected a recursive codec lambda");
+        String generated = index.generated(source.name());
+        Wire reference =
+                new Wire(generated, "WireCodecs.lazy(() -> " + generated + ".CODEC)", "model:" + source.name());
+        return codec(
+                substitute(
+                        statement.getExpression(), Map.of(lambda.getParameter(0).getNameAsString(), bind(reference))),
+                source);
+    }
+
+    private Wire bufferFactory(String method, MethodCallExpr call, SourceIndex.Source source) {
+        int arity = call.getArguments().size();
+        return switch (method) {
+            case "enumCodec", "sparseEnumCodec" -> enumFactory(method, call, source);
+            case "idMapper" ->
+                switch (arity) {
+                    case 1 -> scalar("VarInt");
+                    case 2 ->
+                        source.declaration() instanceof EnumDeclaration ? enumIdMapper(call, source) : scalar("VarInt");
+                    default -> null;
+                };
+            case "fromCodec", "fromCodecTrusted", "fromCodecWithRegistries", "fromCodecWithRegistriesTrusted" ->
+                arity == 0 ? null : nbtFactory(call.getArgument(0), source, method.contains("Trusted"));
+            default -> null;
+        };
+    }
+
+    private Wire nbtFactory(Expression value, SourceIndex.Source source, boolean trusted) {
+        return TextWire.nbt(value, source, index, trusted)
+                .orElseGet(() -> new Wire(
+                        "org.stackanvil.packetforge.commons.NbtTag",
+                        trusted ? "NbtCodecs.TRUSTED_TAG" : "NbtCodecs.TAG",
+                        "NBT:" + source.name() + "#" + value));
+    }
+
+    private Wire enumFactory(String method, MethodCallExpr call, SourceIndex.Source source) {
+        if ((call.getArguments().size() == 3
+                        || method.equals("enumCodec") && call.getArguments().size() == 2)
+                && call.getArgument(0) instanceof ClassExpr type) {
+            var target = index.source(index.resolve(type.getType().asString(), source));
+            if (!(target.declaration() instanceof EnumDeclaration)) throw new Unsupported("Expected enum class");
+            return mappedEnum(
+                    target,
+                    enumIdField(call.getArgument(1), target),
+                    method.equals("sparseEnumCodec"),
+                    call.getArguments().size() == 3
+                            ? call.getArgument(2)
+                            : new FieldAccessExpr(new NameExpr("ByIdMap.OutOfBoundsStrategy"), "ZERO"));
+        }
+        throw new Unsupported("Unknown enum factory: " + shortText(call));
+    }
+
+    private Wire mappedCodec(MethodCallExpr call, SourceIndex.Source source) {
+        String decode = call.getArgument(0).toString(),
+                encode = call.getArgument(1).toString();
+        Wire inner = codec(call.getScope().get(), source);
+        if (decode.equals("Instant::ofEpochMilli")
+                && encode.equals("Instant::toEpochMilli")
+                && inner.shape().equals("LONG")) return new Wire("java.time.Instant", "WireCodecs.INSTANT", "INSTANT");
+        if (decode.equals("Short::intValue")
+                && encode.equals("Integer::shortValue")
+                && inner.shape().equals("SHORT"))
+            return new Wire(
+                    "int", "WireCodecs.mapped(WireCodecs.SHORT, Short::intValue, Integer::shortValue)", "SHORT_AS_INT");
+        if (decode.equals("ResourceKey::createRegistryKey")
+                && encode.equals("ResourceKey::identifier")
+                && inner.shape().equals("IDENTIFIER")) return inner;
+        if (call.getArgument(0) instanceof MethodReferenceExpr factory
+                && factory.getIdentifier().equals("new"))
+            try {
+                String targetName = index.resolve(factory.getScope().toString(), source);
+                var target = index.source(targetName);
+                String field = getterField(call.getArgument(1), target);
+                String targetKey = codecVariants.getOrDefault(targetName, targetName);
+                String targetGenerated = index.generated(targetName)
+                        + (targetKey.equals(targetName) ? "" : "_" + targetKey.substring(targetName.length() + 1));
+                Model projected = new Model(
+                        targetKey,
+                        targetGenerated,
+                        List.of(new Field(field, declaredType(field, target), inner, inner)),
+                        List.of(),
+                        false,
+                        List.of(),
+                        null,
+                        factory.toString());
+                Model existing = models.get(targetKey);
+                if (existing != null && !existing.fields().equals(projected.fields()))
+                    throw new Unsupported("Conflicting mapped wire projections for " + targetName);
+                models.putIfAbsent(targetKey, projected);
+                return modelWire(models.get(targetKey));
+            } catch (Unsupported domainProjection) {
+            }
+        // StreamCodec.map changes the domain representation, not the bytes of its base
+        // codec.
+        return new Wire(
+                inner.type(), inner.codec(), inner.shape(), source.name() + "#map(" + decode + ", " + encode + ")");
+    }
+
+    private Wire resolveFactory(MethodCallExpr factory, SourceIndex.Source source) {
+        String identity = "factory:" + source.name() + "#" + factory;
+        if (active.add(identity))
+            try {
+                return new StaticCodecResolver(this).factory(factory, source);
+            } catch (Unsupported unsupported) {
+                throw new Unsupported(
+                        "Unsupported stream codec: " + shortText(factory) + "; factory: " + unsupported.getMessage());
+            } finally {
+                active.remove(identity);
+            }
+        throw new Unsupported("Recursive codec factory: " + shortText(factory));
     }
 
     private Wire componentTable() {
@@ -1912,7 +1682,7 @@ final class Analyzer {
         throw new Unsupported("Non-literal codec limit: " + expression);
     }
 
-    private static Wire scalar(String operation) {
+    static Wire scalar(String operation) {
         String[] spec = SCALARS.get(operation).split(":", 2);
         return new Wire(spec[1], "WireCodecs." + spec[0], spec[0]);
     }
@@ -1921,7 +1691,7 @@ final class Analyzer {
         return new Wire("String", "WireCodecs.string(" + max + ")", "UTF8");
     }
 
-    private static Wire container(String kind, Wire inner, String max) {
+    static Wire container(String kind, Wire inner, String max) {
         String type = switch (kind) {
             case "optional" -> "java.util.Optional<" + boxed(inner.type()) + ">";
             case "list" -> "java.util.List<" + boxed(inner.type()) + ">";
