@@ -185,7 +185,7 @@ final class PolymorphicConstructorAnalyzer {
         if (payloadWriter.getBody().isEmpty()) throw new Unsupported("Subclass has no contents writer");
         Wire payload;
         if (body.isEmpty() && payloadWriter.getBody().get().isEmpty())
-            payload = new Wire("org.stackanvil.packetforge.commons.Unit", "WireCodecs.UNIT", "UNIT");
+            payload = new Wire("org.stackanvil.packetforge.commons.Unit", JavaAst.qualified("WireCodecs.UNIT"), "UNIT");
         else {
             String modelKey = owner + "#contents", generated = analyzer.index.generated(owner) + "_Contents";
             var lowered = new ProgramLowerer(analyzer, subtype, generated)

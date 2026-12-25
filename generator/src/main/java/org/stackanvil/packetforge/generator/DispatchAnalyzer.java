@@ -16,13 +16,18 @@ final class DispatchAnalyzer {
         this.analyzer = analyzer;
     }
 
+    /** Public dispatch names historically hash enum ID arrays without spaces around the braces. */
+    private static String identityText(Expression codec) {
+        return codec.toString().replaceAll("new int\\[\\] \\{ ([-0-9, ]+) }", "new int[]{$1}");
+    }
+
     Wire lower(MethodCallExpr dispatch, SourceIndex.Source source) {
         Wire key = analyzer.codec(dispatch.getScope().orElseThrow(), source);
         String identity = source.name()
                 + "#"
                 + key.type()
                 + "#"
-                + key.codec()
+                + identityText(key.codec())
                 + "#"
                 + key.shape().replace("net.minecraft.core.registries.", "")
                 + "#"
@@ -32,7 +37,7 @@ final class DispatchAnalyzer {
         if (!analyzer.activeDispatches.add(name))
             return new Wire(
                     "org.stackanvil.packetforge.commons.Variant<" + boxed(key.type()) + ">",
-                    "org.stackanvil.packetforge.protocol.GeneratedWireCodecs." + name,
+                    CodecAst.table(name),
                     "dispatch:" + name);
         try {
             if (!(dispatch.getArgument(1) instanceof MethodReferenceExpr accessor))
@@ -46,31 +51,7 @@ final class DispatchAnalyzer {
             else if (key.shape().startsWith("either<REGISTRY:")) cases = union(key, accessor, owner);
             else throw new Unsupported("Unknown dispatch key codec: " + dispatch);
             String type = "org.stackanvil.packetforge.commons.Variant<" + boxed(key.type()) + ">";
-            List<String> entries = new ArrayList<>();
-            for (var branch : cases) {
-                String discriminator = key.shape().startsWith("enum:")
-                        ? key.type() + "." + branch.key()
-                        : branch.key().contains(":")
-                                ? "org.stackanvil.packetforge.commons.Either.<Integer, Integer>"
-                                        + branch.key().replace(":", "(")
-                                        + ")"
-                                : branch.key();
-                entries.add("java.util.Map.entry("
-                        + discriminator
-                        + ", (PacketCodec<?>) "
-                        + branch.value().codec()
-                        + ")");
-            }
-            Wire implementation = new Wire(
-                    type,
-                    "WireCodecs.dispatch("
-                            + key.codec()
-                            + ", java.util.Map.<"
-                            + boxed(key.type())
-                            + ", PacketCodec<?>>ofEntries("
-                            + String.join(", ", entries)
-                            + "))",
-                    "dispatch:" + name);
+            Wire implementation = new Wire(type, CodecAst.dispatch(key, cases, null), "dispatch:" + name);
             String sourceField = "STREAM_CODEC";
             for (var field : source.declaration().getFields())
                 for (var variable : field.getVariables())
@@ -121,7 +102,7 @@ final class DispatchAnalyzer {
             } catch (StaticCodecResolver.Rejected rejected) {
                 Wire codec = new Wire(
                         "org.stackanvil.packetforge.commons.Unit",
-                        "WireCodecs.rejected(" + new com.google.gson.Gson().toJson(rejected.getMessage()) + ")",
+                        CodecAst.factory("rejected", JavaAst.string(rejected.getMessage())),
                         "REJECTED:" + rejected.getMessage());
                 cases.add(new DispatchCase(Integer.toString(entry.id()), codec, entry.name()));
             } catch (Unsupported unsupported) {
@@ -211,9 +192,7 @@ final class DispatchAnalyzer {
 
     private Wire reference(Dispatch dispatch) {
         return new Wire(
-                dispatch.implementation().type(),
-                "org.stackanvil.packetforge.protocol.GeneratedWireCodecs." + dispatch.name(),
-                "dispatch:" + dispatch.name());
+                dispatch.implementation().type(), CodecAst.table(dispatch.name()), "dispatch:" + dispatch.name());
     }
 
     private List<DispatchCase> enumeration(EnumDeclaration enumeration, String methodName, SourceIndex.Source source) {

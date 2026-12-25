@@ -136,7 +136,7 @@ final class ModelNames {
             return pascal(wire.shape().substring(wire.shape().lastIndexOf('.') + 1));
         Type type = parser.parseType(wire.type()).getResult().orElseThrow();
         String label = typeLabel(type);
-        var codec = parser.parseExpression(wire.codec()).getResult().orElseThrow();
+        var codec = wire.codec();
         if (codec instanceof MethodCallExpr call
                 && call.getNameAsString().equals("string")
                 && call.getArguments().size() == 1

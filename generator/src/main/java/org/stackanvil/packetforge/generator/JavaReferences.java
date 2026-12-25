@@ -37,10 +37,8 @@ final class JavaReferences {
         return cache.computeIfAbsent("type:" + source, ignored -> collect(parsed(parser.parseType(source), source)));
     }
 
-    Set<SchemaReference> expression(String source) {
-        if (source.isBlank()) return Set.of();
-        return cache.computeIfAbsent(
-                "expression:" + source, ignored -> collect(parsed(parser.parseExpression(source), source)));
+    Set<SchemaReference> expression(Expression source) {
+        return source == null ? Set.of() : collect(source);
     }
 
     Set<SchemaReference> statements(Statement statement) {

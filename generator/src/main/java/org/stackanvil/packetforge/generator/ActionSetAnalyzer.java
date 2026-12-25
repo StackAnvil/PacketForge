@@ -43,7 +43,7 @@ final class ActionSetAnalyzer {
         var enumModel = analyzer.model(enumName);
         Wire key = new Wire(
                 enumModel.generatedName(),
-                "WireCodecs.enumOrdinal(" + enumModel.generatedName() + ".values())",
+                JavaAst.staticCall("WireCodecs", "enumOrdinal", CodecAst.values(enumModel.generatedName())),
                 "enum:" + enumName);
         String table = "dispatch_" + Integer.toUnsignedString((enumName + "#action-set").hashCode());
         Wire implementation = EnumDispatch.register(
@@ -55,11 +55,11 @@ final class ActionSetAnalyzer {
                 "enum-actions:" + shape.readerField() + ":" + shape.writerField());
         Wire mask = new Wire(
                 "java.util.Set<" + key.type() + ">",
-                "ActionSetCodecs.mask(" + key.type() + ".values())",
+                JavaAst.staticCall("ActionSetCodecs", "mask", CodecAst.values(key.type())),
                 "enum-mask:" + enumName);
         Wire list = new Wire(
                 "java.util.List<org.stackanvil.packetforge.commons.ActionEntry<" + key.type() + ">>",
-                "",
+                null,
                 "action-entries<dispatch:" + table + ">");
         Expression payloads = JavaAst.call(
                 JavaAst.qualified("org.stackanvil.packetforge.protocol.GeneratedWireCodecs"), table + "_payloads");
@@ -69,16 +69,13 @@ final class ActionSetAnalyzer {
                 JavaAst.staticCall("ActionSetCodecs", "entry", JavaAst.name("actions"), payloads),
                 JavaAst.qualified("Integer.MAX_VALUE"));
         BlockStmt decoder = JavaAst.block(
-                JavaAst.localStatement(
-                        "var",
-                        "actions",
-                        JavaAst.call(JavaAst.expression(mask.codec()), "decode", JavaAst.name("input"))),
+                JavaAst.localStatement("var", "actions", JavaAst.call(mask.codec(), "decode", JavaAst.name("input"))),
                 JavaAst.localStatement("var", "entries", JavaAst.call(entryCodec, "decode", JavaAst.name("input"))),
                 JavaAst.returnValue(JavaAst.object(generated, JavaAst.name("actions"), JavaAst.name("entries"))));
         BlockStmt encoder = JavaAst.block(
                 JavaAst.localStatement("var", "actions", JavaAst.call(JavaAst.name("value"), "actions")),
-                JavaAst.expressionStatement(JavaAst.call(
-                        JavaAst.expression(mask.codec()), "encode", JavaAst.name("output"), JavaAst.name("actions"))),
+                JavaAst.expressionStatement(
+                        JavaAst.call(mask.codec(), "encode", JavaAst.name("output"), JavaAst.name("actions"))),
                 JavaAst.expressionStatement(JavaAst.call(
                         entryCodec, "encode", JavaAst.name("output"), JavaAst.call(JavaAst.name("value"), "entries"))));
         return new ProgramLowerer.Lowered(

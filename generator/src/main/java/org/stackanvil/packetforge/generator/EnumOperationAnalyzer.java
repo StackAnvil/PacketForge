@@ -97,7 +97,7 @@ final class EnumOperationAnalyzer {
                 var operation = analyzer.index.source(owner);
                 verifyTypeGetter(operation.declaration(), getter, enumName, constant.getNameAsString(), operation);
                 var model = analyzer.model(owner);
-                payload = new Wire(model.generatedName(), model.generatedName() + ".CODEC", "model:" + owner);
+                payload = new Wire(model.generatedName(), CodecAst.model(model.generatedName()), "model:" + owner);
                 if (!writer.equals("write")) throw new Unsupported("Operation model has a different writer");
             } else if (argument instanceof LambdaExpr lambda
                     && lambda.getParameters().size() == 1
@@ -132,7 +132,8 @@ final class EnumOperationAnalyzer {
                         || methods.getFirst().getBody().isEmpty()
                         || !methods.getFirst().getBody().get().isEmpty())
                     throw new Unsupported("Singleton operation has a payload");
-                payload = new Wire("org.stackanvil.packetforge.commons.Unit", "WireCodecs.UNIT", "UNIT");
+                payload = new Wire(
+                        "org.stackanvil.packetforge.commons.Unit", JavaAst.qualified("WireCodecs.UNIT"), "UNIT");
             } else throw new Unsupported("Unknown enum operation constructor decoder");
             cases.add(new DispatchCase(constant.getNameAsString(), payload));
         }

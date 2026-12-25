@@ -18,6 +18,16 @@ class JavaAstTest {
     }
 
     @Test
+    void wireOwnsItsCodecAcrossConstructionAndRenaming() {
+        var original = CodecAst.model("fixture.Item");
+        var wire = new Analyzer.Wire("fixture.Item", original, "model:fixture.Item");
+        original.asFieldAccessExpr().setName("CHANGED");
+        var names = new JavaTypeNames(java.util.Map.of("fixture.Item", "fixture.Renamed"));
+        assertEquals(CodecAst.model("fixture.Renamed"), names.expression(wire.codec()));
+        assertEquals(CodecAst.model("fixture.Item"), wire.codec());
+    }
+
+    @Test
     void diagnosticLiteralsRoundTripThroughJavaSource() {
         String message = "Unknown \"channel\"\nC:\\data\t";
         String source = JavaAst.string(message).toString();

@@ -159,17 +159,13 @@ final class EnumCodecAnalyzer {
             if (encoded.equals(ids))
                 return new Wire(
                         enumeration.generatedName(),
-                        "WireCodecs.enumIds("
-                                + enumeration.generatedName()
-                                + ".values(), new int[]{"
-                                + String.join(
-                                        ", ",
-                                        enumeration.constants().stream()
-                                                .map(ids::get)
-                                                .toList())
-                                + "}, "
-                                + inner.codec()
-                                + ")",
+                        CodecAst.factory(
+                                "enumIds",
+                                CodecAst.values(enumeration.generatedName()),
+                                CodecAst.ids(enumeration.constants().stream()
+                                        .map(ids::get)
+                                        .toList()),
+                                inner.codec()),
                         "enumSwitch:" + source.name() + ":" + method.getNameAsString() + ":" + inner.shape());
         }
         throw new Unsupported("Cannot prove matching enum ID writer");
@@ -192,18 +188,15 @@ final class EnumCodecAnalyzer {
             Model enumeration = analyzer.model(source.name());
             return new Wire(
                     enumeration.generatedName(),
-                    "WireCodecs.enumIds("
-                            + enumeration.generatedName()
-                            + ".values(), new int[]{"
-                            + String.join(
-                                    ", ",
-                                    java.util.stream.IntStream.range(
-                                                    0, enumeration.constants().size())
-                                            .mapToObj(Integer::toString)
-                                            .toList())
-                            + "}, WireCodecs.VAR_INT, WireCodecs.EnumFallback."
-                            + policy.substring(policy.lastIndexOf('.') + 1)
-                            + ")",
+                    CodecAst.factory(
+                            "enumIds",
+                            CodecAst.values(enumeration.generatedName()),
+                            CodecAst.ids(java.util.stream.IntStream.range(
+                                            0, enumeration.constants().size())
+                                    .mapToObj(Integer::toString)
+                                    .toList()),
+                            JavaAst.qualified("WireCodecs.VAR_INT"),
+                            CodecAst.enumFallback(policy)),
                     "enum:" + source.name());
         }
         List<String> ids = new ArrayList<>();
@@ -221,17 +214,14 @@ final class EnumCodecAnalyzer {
         Model enumeration = analyzer.model(source.name());
         return new Wire(
                 enumeration.generatedName(),
-                "WireCodecs."
-                        + (sparse ? "enumIdsOrDefault" : "enumIds")
-                        + "("
-                        + enumeration.generatedName()
-                        + ".values(), new int[]{"
-                        + String.join(", ", ids)
-                        + "}, WireCodecs.VAR_INT, "
-                        + (sparse
-                                ? enumeration.generatedName() + "." + defaultConstant
-                                : "WireCodecs.EnumFallback." + policy.substring(policy.lastIndexOf('.') + 1))
-                        + ")",
+                CodecAst.factory(
+                        sparse ? "enumIdsOrDefault" : "enumIds",
+                        CodecAst.values(enumeration.generatedName()),
+                        CodecAst.ids(ids),
+                        JavaAst.qualified("WireCodecs.VAR_INT"),
+                        sparse
+                                ? JavaAst.field(JavaAst.qualified(enumeration.generatedName()), defaultConstant)
+                                : CodecAst.enumFallback(policy)),
                 "enum:" + source.name());
     }
 

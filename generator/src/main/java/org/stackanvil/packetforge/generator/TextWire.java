@@ -26,7 +26,7 @@ final class TextWire {
             case "net.minecraft.network.chat.Style.Serializer" ->
                 Optional.of(new Wire(
                         "net.kyori.adventure.text.format.Style",
-                        codecs() + (trusted ? ".TRUSTED_STYLE" : ".STYLE"),
+                        JavaAst.qualified(codecs() + (trusted ? ".TRUSTED_STYLE" : ".STYLE")),
                         "NBT:net.minecraft.network.chat.Style.Serializer#CODEC"));
             default -> Optional.empty();
         };
@@ -35,7 +35,7 @@ final class TextWire {
     static Wire component(boolean trusted) {
         return new Wire(
                 "net.kyori.adventure.text.Component",
-                codecs() + (trusted ? ".TRUSTED_COMPONENT" : ".COMPONENT"),
+                JavaAst.qualified(codecs() + (trusted ? ".TRUSTED_COMPONENT" : ".COMPONENT")),
                 "NBT:net.minecraft.network.chat.ComponentSerialization#CODEC");
     }
 

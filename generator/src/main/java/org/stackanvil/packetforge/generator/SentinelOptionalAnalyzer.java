@@ -56,7 +56,11 @@ final class SentinelOptionalAnalyzer {
         analyzer.models.put(key, model);
         return new Wire(
                 "java.util.Optional<" + generated + ">",
-                "WireCodecs.sentinelOptional(" + generated + ".CODEC, WireCodecs.UNSIGNED_BYTE, 0)",
+                CodecAst.factory(
+                        "sentinelOptional",
+                        CodecAst.model(generated),
+                        JavaAst.qualified("WireCodecs.UNSIGNED_BYTE"),
+                        JavaAst.integer(0)),
                 "optional<model:" + key + ">");
     }
 

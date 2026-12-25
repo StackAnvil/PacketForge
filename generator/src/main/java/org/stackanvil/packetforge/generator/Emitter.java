@@ -12,6 +12,7 @@ import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.stmt.BlockStmt;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
+import com.google.gson.JsonObject;
 import com.google.gson.JsonPrimitive;
 import com.google.gson.JsonSerializer;
 import java.io.IOException;
@@ -33,6 +34,14 @@ final class Emitter {
                                             .map(Object::toString)
                                             .toList())
                             : node.toString()))
+            .registerTypeAdapter(Analyzer.Wire.class, (JsonSerializer<Analyzer.Wire>) (wire, type, context) -> {
+                var result = new JsonObject();
+                result.addProperty("type", wire.type());
+                result.addProperty("codec", Objects.toString(wire.codec(), ""));
+                result.addProperty("shape", wire.shape());
+                result.addProperty("projection", wire.projection());
+                return result;
+            })
             .create();
 
     record Report(
@@ -155,7 +164,7 @@ final class Emitter {
             codecs.addFieldWithInitializer(
                     type("PacketCodec<" + Analyzer.boxed(wire.type()) + ">"),
                     dispatch.name(),
-                    staticCall("WireCodecs", "lazy", lambda(List.of(), expression(wire.codec()))),
+                    CodecAst.lazy(wire.codec()),
                     PUBLIC,
                     STATIC,
                     FINAL);
@@ -183,7 +192,7 @@ final class Emitter {
         for (var branch : dispatch.cases()) {
             Expression id = actions ? field(qualified(key), branch.key()) : integer(Integer.parseInt(branch.key()));
             Expression value;
-            if (components) value = cast(codec, expression(branch.value().codec()));
+            if (components) value = cast(codec, branch.value().codec());
             else {
                 String subtype = api.caseType(dispatch.name(), branch.key());
                 value = staticCallWithTypeArguments(

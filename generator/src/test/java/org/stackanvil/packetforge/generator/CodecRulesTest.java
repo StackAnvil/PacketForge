@@ -42,7 +42,7 @@ class CodecRulesTest {
                 match(fixture, "ByteBufCodecs.<String>stringUtf8(LIMIT)").orElseThrow();
         assertEquals(plain, witnessed);
         assertEquals("UTF8", witnessed.shape());
-        assertTrue(witnessed.codec().contains("12"));
+        assertEquals(StaticJavaParser.parseExpression("WireCodecs.string(12)"), witnessed.codec());
     }
 
     @Test
@@ -57,7 +57,7 @@ class CodecRulesTest {
         var bounded = match(fixture, "ByteBufCodecs.stringUtf8(LIMIT).apply(ByteBufCodecs.list(4))")
                 .orElseThrow();
         assertEquals("list<UTF8>", bounded.shape());
-        assertTrue(bounded.codec().contains("4"));
+        assertEquals(StaticJavaParser.parseExpression("WireCodecs.list(WireCodecs.string(12), 4)"), bounded.codec());
     }
 
     @Test

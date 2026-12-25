@@ -35,12 +35,12 @@ final class PayloadJavaEmitter {
         var declaration = unit.addInterface(simple, PUBLIC, SEALED);
         String keyType = boxed(table.key().type());
         declaration.addExtendedType(classType("TypedPayload").setTypeArguments(type(keyType)));
-        var keyCodec = expression(table.key().codec());
+        var keyCodec = table.key().codec();
         var decode = block(localStatement("var", "type", call(keyCodec, "decode", name("input"))));
         var entries = new ArrayList<SwitchEntry>();
         for (var branch : table.cases()) {
             String full = api.caseType(table.name(), branch.key()), local = full.substring(full.lastIndexOf('.') + 1);
-            Expression discriminator = key(table, branch);
+            Expression discriminator = CodecAst.key(table.key(), branch);
             addCase(declaration, local, branch.value(), keyType, discriminator);
             var codec = field(name(local), "CODEC");
             decode.addStatement(ifStatement(
@@ -51,7 +51,7 @@ final class PayloadJavaEmitter {
             decode.addStatement(reject("Unknown payload discriminator: "));
         } else {
             addUnknown(declaration, table, keyType);
-            var fallback = expression(table.fallback().codec());
+            var fallback = table.fallback().codec();
             decode.addStatement(returnValue(object("Unknown", name("type"), call(fallback, "decode", name("input")))));
             entries.add(encodeCase("Unknown", fallback, call(name("payload"), "data")));
         }
@@ -110,7 +110,7 @@ final class PayloadJavaEmitter {
                         new CompactConstructorDeclaration(local).setPublic(true).setBody(block(requireValue("value"))));
         }
         record.addMethod("type", PUBLIC).setType(type(keyType)).setBody(block(returnValue(discriminator)));
-        var lazy = staticCall("WireCodecs", "lazy", lambda(List.of(), expression(value.codec())));
+        var lazy = CodecAst.lazy(value.codec());
         var mapped = staticCall(
                 "WireCodecs",
                 "mapped",
@@ -129,27 +129,12 @@ final class PayloadJavaEmitter {
         Expression normalized =
                 keyType.equals(KEY) ? staticCall(KEY, "key", call(name("type"), "asString")) : name("type");
         for (var branch : table.cases())
-            checks.addStatement(
-                    ifStatement(matches(normalized, key(table, branch)), reject("Known payload channel: ")));
+            checks.addStatement(ifStatement(
+                    matches(normalized, CodecAst.key(table.key(), branch)), reject("Known payload channel: ")));
         record.addMember(
                 new CompactConstructorDeclaration("Unknown").setPublic(true).setBody(checks));
         owner.addMember(record);
         factory(owner, "Unknown", record.getParameters(), name("type"), name("data"));
-    }
-
-    private static Expression key(Dispatch table, DispatchCase branch) {
-        if (table.key().type().equals(KEY)) return staticCall(KEY, "key", JavaAst.string(branch.key()));
-        if (table.key().shape().startsWith("enum:"))
-            return field(qualified(table.key().type()), branch.key());
-        if (branch.key().startsWith("left:") || branch.key().startsWith("right:")) {
-            String[] parts = branch.key().split(":", 2);
-            return staticCallWithTypeArguments(
-                    "org.stackanvil.packetforge.commons.Either",
-                    parts[0],
-                    List.of("Integer", "Integer"),
-                    integer(Integer.parseInt(parts[1])));
-        }
-        return integer(Integer.parseInt(branch.key()));
     }
 
     private void construction(

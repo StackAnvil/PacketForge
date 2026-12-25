@@ -70,21 +70,10 @@ final class CommandArgumentAnalyzer {
         }
         analyzer.registryGaps.remove("COMMAND_ARGUMENT_TYPE");
         String name = "dispatch_" + Integer.toUnsignedString((source.name() + "#network").hashCode());
-        Wire key = new Wire("int", "WireCodecs.VAR_INT", "REGISTRY_COMMAND_ARGUMENT_TYPE");
-        String entries = String.join(
-                ", ",
-                cases.stream()
-                        .map(c -> "java.util.Map.entry("
-                                + c.key()
-                                + ", (PacketCodec<?>) "
-                                + c.value().codec()
-                                + ")")
-                        .toList());
+        Wire key = new Wire("int", JavaAst.qualified("WireCodecs.VAR_INT"), "REGISTRY_COMMAND_ARGUMENT_TYPE");
         Wire implementation = new Wire(
                 "org.stackanvil.packetforge.commons.Variant<Integer>",
-                "WireCodecs.dispatch(WireCodecs.VAR_INT, java.util.Map.<Integer, PacketCodec<?>>ofEntries("
-                        + entries
-                        + "))",
+                CodecAst.dispatch(key, cases, null),
                 "dispatch:" + name);
         analyzer.dispatches.put(
                 name,
@@ -97,10 +86,7 @@ final class CommandArgumentAnalyzer {
                         implementation,
                         "COMMAND_ARGUMENT_TYPE",
                         ""));
-        return new Wire(
-                implementation.type(),
-                "org.stackanvil.packetforge.protocol.GeneratedWireCodecs." + name,
-                implementation.shape());
+        return new Wire(implementation.type(), CodecAst.table(name), implementation.shape());
     }
 
     private Wire serializer(Expression expression, SourceIndex.Source source) {
@@ -119,7 +105,7 @@ final class CommandArgumentAnalyzer {
             if (!reader.getBody().orElseThrow().toString().equals("{\n    return this.template;\n}")
                     || !writer.getBody().orElseThrow().isEmpty())
                 throw new Unsupported("Singleton command argument has network data");
-            return new Wire("org.stackanvil.packetforge.commons.Unit", "WireCodecs.UNIT", "UNIT");
+            return new Wire("org.stackanvil.packetforge.commons.Unit", JavaAst.qualified("WireCodecs.UNIT"), "UNIT");
         } else if (expression instanceof ObjectCreationExpr created
                 && created.getArguments().isEmpty()
                 && created.getAnonymousClassBody().isEmpty())

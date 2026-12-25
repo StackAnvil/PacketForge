@@ -73,11 +73,8 @@ final class ComponentReferences {
         if (!uses(wire.shape())) return wire;
         if (table.isEmpty())
             throw new Unsupported("Unresolved component registry for public reference: " + wire.shape());
-        var value = lower(
-                parser.parseType(wire.type()).getResult().orElseThrow(),
-                parser.parseExpression(wire.codec()).getResult().orElseThrow(),
-                wire.shape());
-        return new Wire(value.type().toString(), value.codec().toString(), wire.shape(), wire.projection());
+        var value = lower(parser.parseType(wire.type()).getResult().orElseThrow(), wire.codec(), wire.shape());
+        return new Wire(value.type().toString(), value.codec(), wire.shape(), wire.projection());
     }
 
     private record Value(Type type, Expression codec) {}
@@ -86,17 +83,13 @@ final class ComponentReferences {
         if (!uses(shape)) return new Value(type, codec);
         if (REFERENCE.matcher(shape).matches()) {
             if (!Set.of("int", "Integer").contains(type.toString())
-                    || !codec.toString().equals("WireCodecs.VAR_INT"))
+                    || !JavaAst.qualified("WireCodecs.VAR_INT").equals(codec))
                 throw new Unsupported("Unknown component registry reference: " + shape);
             return new Value(
                     parser.parseType("org.stackanvil.packetforge.commons.DataComponentType<?>")
                             .getResult()
                             .orElseThrow(),
-                    parser.parseExpression(
-                                    "ComponentCodecs.type(org.stackanvil.packetforge.protocol.GeneratedWireCodecs."
-                                            + table + "_types())")
-                            .getResult()
-                            .orElseThrow());
+                    JavaAst.staticCall("ComponentCodecs", "type", CodecAst.tableMethod(table, "_types")));
         }
         int start = shape.indexOf('<');
         if (start < 0 || !shape.endsWith(">") || !type.isClassOrInterfaceType() || !codec.isMethodCallExpr())

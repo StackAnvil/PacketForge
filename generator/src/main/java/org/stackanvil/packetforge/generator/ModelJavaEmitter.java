@@ -83,16 +83,14 @@ final class ModelJavaEmitter {
     private void addFieldCodecs(RecordDeclaration declaration, Model model) {
         for (int i = 0; i < model.fields().size(); i++) {
             var field = model.fields().get(i);
+            Expression reader = field.read().codec();
+            Expression writer = field.write().codec();
+            if (reader == null || writer == null)
+                throw new SourceIndex.Unsupported(
+                        "Missing field codec for " + model.generatedName() + "." + field.name());
             declaration.addFieldWithInitializer(
-                    codecType(Analyzer.boxed(field.read().type())),
-                    "READ_" + i,
-                    JavaAst.expression(field.read().codec()),
-                    PRIVATE,
-                    STATIC,
-                    FINAL);
-            Expression writer = field.write().codec().equals(field.read().codec())
-                    ? JavaAst.name("READ_" + i)
-                    : JavaAst.expression(field.write().codec());
+                    codecType(Analyzer.boxed(field.read().type())), "READ_" + i, reader, PRIVATE, STATIC, FINAL);
+            if (writer.equals(reader)) writer = JavaAst.name("READ_" + i);
             declaration.addFieldWithInitializer(
                     codecType(Analyzer.boxed(field.write().type())), "WRITE_" + i, writer, PRIVATE, STATIC, FINAL);
         }

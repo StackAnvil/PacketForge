@@ -3,6 +3,7 @@ package org.stackanvil.packetforge.generator;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.stackanvil.packetforge.generator.Analyzer.*;
 
+import com.github.javaparser.StaticJavaParser;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.stackanvil.packetforge.generator.SourceIndex.Unsupported;
@@ -11,7 +12,7 @@ class ModelNamesTest {
     private static final String TYPES = "org.stackanvil.packetforge.protocol.type.fixture.";
 
     private static Model filtered(int hash, int limit) {
-        var wire = new Wire("String", "WireCodecs.string(" + limit + ")", "UTF8");
+        var wire = new Wire("String", StaticJavaParser.parseExpression("WireCodecs.string(" + limit + ")"), "UTF8");
         return new Model(
                 "fixture.Filterable#" + hash,
                 TYPES + "Filterable_" + hash,

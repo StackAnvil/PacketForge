@@ -8,7 +8,7 @@ import org.junit.jupiter.api.Test;
 class ComponentTypesEmitterTest {
     @Test
     void rejectsNamesThatWouldProduceAmbiguousJavaConstants() {
-        var wire = new Analyzer.Wire("int", "WireCodecs.VAR_INT", "VAR_INT");
+        var wire = new Analyzer.Wire("int", JavaAst.qualified("WireCodecs.VAR_INT"), "VAR_INT");
         var table = new Analyzer.Dispatch(
                 "components",
                 wire,

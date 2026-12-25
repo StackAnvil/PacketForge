@@ -144,7 +144,7 @@ final class ImperativeTypes {
         if (simple != null) return simple;
         if (name.endsWith("[]")) {
             Wire component = valueType(name.substring(0, name.length() - 2));
-            return new Wire(component.type() + "[]", "", "program-array<" + component.shape() + ">");
+            return new Wire(component.type() + "[]", null, "program-array<" + component.shape() + ">");
         }
         Wire vector = vectorValueType(name);
         if (vector != null) return vector;
@@ -155,31 +155,33 @@ final class ImperativeTypes {
 
     private Wire simpleValueType(String name) {
         return switch (name) {
-            case "boolean" -> new Wire("boolean", "WireCodecs.BOOL", "BOOL");
-            case "byte" -> new Wire("byte", "WireCodecs.BYTE", "BYTE");
-            case "short" -> new Wire("short", "WireCodecs.SHORT", "SHORT");
-            case "int" -> new Wire("int", "WireCodecs.INT", "INT");
-            case "long" -> new Wire("long", "WireCodecs.LONG", "LONG");
-            case "float" -> new Wire("float", "WireCodecs.FLOAT", "FLOAT");
-            case "double" -> new Wire("double", "WireCodecs.DOUBLE", "DOUBLE");
-            case "String" -> new Wire("String", "WireCodecs.STRING", "UTF8");
-            case "Identifier" -> new Wire("net.kyori.adventure.key.Key", "WireCodecs.IDENTIFIER", "IDENTIFIER");
+            case "boolean" -> new Wire("boolean", JavaAst.qualified("WireCodecs.BOOL"), "BOOL");
+            case "byte" -> new Wire("byte", JavaAst.qualified("WireCodecs.BYTE"), "BYTE");
+            case "short" -> new Wire("short", JavaAst.qualified("WireCodecs.SHORT"), "SHORT");
+            case "int" -> new Wire("int", JavaAst.qualified("WireCodecs.INT"), "INT");
+            case "long" -> new Wire("long", JavaAst.qualified("WireCodecs.LONG"), "LONG");
+            case "float" -> new Wire("float", JavaAst.qualified("WireCodecs.FLOAT"), "FLOAT");
+            case "double" -> new Wire("double", JavaAst.qualified("WireCodecs.DOUBLE"), "DOUBLE");
+            case "String" -> new Wire("String", JavaAst.qualified("WireCodecs.STRING"), "UTF8");
+            case "Identifier" ->
+                new Wire("net.kyori.adventure.key.Key", JavaAst.qualified("WireCodecs.IDENTIFIER"), "IDENTIFIER");
             case "BlockPos" ->
                 new Wire(
                         "org.stackanvil.packetforge.commons.BlockPosition",
-                        "WireCodecs.BLOCK_POSITION",
+                        JavaAst.qualified("WireCodecs.BLOCK_POSITION"),
                         "BLOCK_POSITION");
             case "CompoundTag" ->
                 new Wire(
                         "org.stackanvil.packetforge.commons.NbtTag.Compound",
-                        "NbtCodecs.NULLABLE_COMPOUND",
+                        JavaAst.qualified("NbtCodecs.NULLABLE_COMPOUND"),
                         "NBT_COMPOUND_NULLABLE");
             case "Component" -> TextWire.component(false);
-            case "Tag" -> new Wire("org.stackanvil.packetforge.commons.NbtTag", "NbtCodecs.TAG", "NBT");
-            case "UUID" -> new Wire("java.util.UUID", "WireCodecs.UUID_CODEC", "UUID_CODEC");
-            case "byte[]" -> new Wire("byte[]", "WireCodecs.byteArray(Integer.MAX_VALUE)", "byteArray");
+            case "Tag" ->
+                new Wire("org.stackanvil.packetforge.commons.NbtTag", JavaAst.qualified("NbtCodecs.TAG"), "NBT");
+            case "UUID" -> new Wire("java.util.UUID", JavaAst.qualified("WireCodecs.UUID_CODEC"), "UUID_CODEC");
+            case "byte[]" -> new Wire("byte[]", CodecAst.factory("byteArray", CodecAst.unbounded()), "byteArray");
             case "VecDelta" -> new MovementDeltaAnalyzer(analyzer).value();
-            case "BlockState" -> new Wire("int", "WireCodecs.VAR_INT", "REGISTRY_BLOCK_STATE");
+            case "BlockState" -> new Wire("int", JavaAst.qualified("WireCodecs.VAR_INT"), "REGISTRY_BLOCK_STATE");
             default -> null;
         };
     }
@@ -189,10 +191,18 @@ final class ImperativeTypes {
             case "ChunkPos" ->
                 new Wire(
                         "org.stackanvil.packetforge.commons.ChunkPosition",
-                        "WireCodecs.CHUNK_POSITION",
+                        JavaAst.qualified("WireCodecs.CHUNK_POSITION"),
                         "CHUNK_POSITION");
-            case "Vec3i" -> new Wire("org.stackanvil.packetforge.commons.IntVector3", "VectorCodecs.INT", "VECTOR3I");
-            case "Vec3" -> new Wire("org.stackanvil.packetforge.commons.Vector3", "VectorCodecs.DOUBLE", "VECTOR3");
+            case "Vec3i" ->
+                new Wire(
+                        "org.stackanvil.packetforge.commons.IntVector3",
+                        JavaAst.qualified("VectorCodecs.INT"),
+                        "VECTOR3I");
+            case "Vec3" ->
+                new Wire(
+                        "org.stackanvil.packetforge.commons.Vector3",
+                        JavaAst.qualified("VectorCodecs.DOUBLE"),
+                        "VECTOR3");
             default -> null;
         };
     }
@@ -211,7 +221,7 @@ final class ImperativeTypes {
         if (raw.equals("Holder") && arguments.size() == 1)
             return valueType(arguments.get(0).asString());
         if (raw.equals("ResourceKey"))
-            return new Wire("net.kyori.adventure.key.Key", "WireCodecs.IDENTIFIER", "IDENTIFIER");
+            return new Wire("net.kyori.adventure.key.Key", JavaAst.qualified("WireCodecs.IDENTIFIER"), "IDENTIFIER");
         return null;
     }
 
@@ -221,14 +231,7 @@ final class ImperativeTypes {
         String javaType = kind.equals("optional") ? "Optional" : kind.equals("set") ? "Set" : "List";
         return new Wire(
                 "java.util." + javaType + "<" + boxed(inner.type()) + ">",
-                inner.codec().isEmpty()
-                        ? ""
-                        : "WireCodecs."
-                                + kind
-                                + "("
-                                + inner.codec()
-                                + (kind.equals("optional") ? "" : ", Integer.MAX_VALUE")
-                                + ")",
+                inner.codec() == null ? null : CodecAst.container(kind, inner.codec(), "Integer.MAX_VALUE"),
                 kind + "<" + inner.shape() + ">");
     }
 
@@ -236,7 +239,7 @@ final class ImperativeTypes {
         Wire first = valueType(firstType.asString()), second = valueType(secondType.asString());
         return new Wire(
                 "org.stackanvil.packetforge.commons.Pair<" + boxed(first.type()) + ", " + boxed(second.type()) + ">",
-                "",
+                null,
                 "program-pair<" + first.shape() + "," + second.shape() + ">");
     }
 
@@ -246,7 +249,7 @@ final class ImperativeTypes {
             Model enumeration = analyzer.model(target.name());
             return new Wire(
                     enumeration.generatedName(),
-                    "WireCodecs.enumOrdinal(" + enumeration.generatedName() + ".values())",
+                    JavaAst.staticCall("WireCodecs", "enumOrdinal", CodecAst.values(enumeration.generatedName())),
                     "enum:" + enumeration.originalName());
         }
         try {

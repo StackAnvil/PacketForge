@@ -30,11 +30,11 @@ class TextWireTest {
                         "ByteBufCodecs.fromCodecWithRegistriesTrusted((ComponentSerialization.CODEC))"),
                 owner);
         assertEquals("net.kyori.adventure.text.Component", component.type());
-        assertTrue(component.codec().endsWith("TextCodecs.TRUSTED_COMPONENT"));
+        assertTrue(component.codec().toString().endsWith("TextCodecs.TRUSTED_COMPONENT"));
         var style = analyzer.codec(
                 StaticJavaParser.parseExpression("ByteBufCodecs.fromCodec(Style.Serializer.CODEC)"), owner);
         assertEquals("net.kyori.adventure.text.format.Style", style.type());
-        assertTrue(style.codec().endsWith("TextCodecs.STYLE"));
+        assertTrue(style.codec().toString().endsWith("TextCodecs.STYLE"));
         var local = analyzer.codec(
                 StaticJavaParser.parseExpression("ByteBufCodecs.fromCodec(CODEC)"),
                 analyzer.index.source("net.minecraft.network.chat.ComponentSerialization"));
@@ -49,7 +49,7 @@ class TextWireTest {
                 StaticJavaParser.parseExpression("ByteBufCodecs.fromCodec(CODEC)"),
                 analyzer.index.source("fixture.ComponentSerialization"));
         assertEquals("org.stackanvil.packetforge.commons.NbtTag", wire.type());
-        assertEquals("NbtCodecs.TAG", wire.codec());
+        assertEquals("NbtCodecs.TAG", wire.codec().toString());
     }
 
     private void source(String name, String body) throws Exception {

@@ -14,8 +14,18 @@ import java.util.*;
 
 /** Lowers a deliberately bounded AST language to independent wire codecs. */
 final class Analyzer {
-    record Wire(String type, String codec, String shape, String projection) {
-        Wire(String type, String codec, String shape) {
+    record Wire(String type, Expression codec, String shape, String projection) {
+        // Imperative fields can carry only a type and shape. Their program owns the I/O.
+        Wire {
+            codec = codec == null ? null : codec.clone();
+        }
+
+        @Override
+        public Expression codec() {
+            return codec == null ? null : codec.clone();
+        }
+
+        Wire(String type, Expression codec, String shape) {
             this(type, codec, shape, "");
         }
     }
@@ -663,12 +673,12 @@ final class Analyzer {
                     .filter(m -> m instanceof ConstructorDeclaration)
                     .map(m -> (ConstructorDeclaration) m)
                     .toList();
-            List<String> names = new ArrayList<>();
+            List<Expression> names = new ArrayList<>();
             for (var constant : entries.getEntries()) {
                 Expression name = new EnumCodecAnalyzer(this)
                         .constructorField(constructors, constant.getArguments(), nameField, new HashSet<>());
                 if (!(name instanceof StringLiteralExpr)) throw new Unsupported("Enum name is not a literal");
-                names.add(name.toString());
+                names.add(name);
             }
             if (!(call.getArgument(1) instanceof FieldAccessExpr fallback)
                     || !index.resolve(fallback.getScope().toString(), source).equals(enumeration.name())
@@ -678,17 +688,12 @@ final class Analyzer {
             Model model = model(enumeration.name());
             return new Wire(
                     model.generatedName(),
-                    "WireCodecs.enumNames("
-                            + model.generatedName()
-                            + ".values(), new String[]{"
-                            + String.join(", ", names)
-                            + "}, "
-                            + underlying.codec()
-                            + ", "
-                            + model.generatedName()
-                            + "."
-                            + fallback.getNameAsString()
-                            + ")",
+                    CodecAst.factory(
+                            "enumNames",
+                            CodecAst.values(model.generatedName()),
+                            CodecAst.array("String", names),
+                            underlying.codec(),
+                            JavaAst.field(JavaAst.qualified(model.generatedName()), fallback.getNameAsString())),
                     "enumString:" + enumeration.name());
         }
         if (call.getNameAsString().equals("decode")
@@ -708,22 +713,22 @@ final class Analyzer {
         if (SCALARS.containsKey(operation) && call.getArguments().isEmpty()) return scalar(operation);
         if (Set.of("RegistryKey", "ResourceKey").contains(operation)
                 && call.getArguments().isEmpty())
-            return new Wire("net.kyori.adventure.key.Key", "WireCodecs.IDENTIFIER", "IDENTIFIER");
+            return new Wire("net.kyori.adventure.key.Key", JavaAst.qualified("WireCodecs.IDENTIFIER"), "IDENTIFIER");
         if (operation.equals("Nbt") && call.getArguments().isEmpty())
             return new Wire(
                     "org.stackanvil.packetforge.commons.NbtTag.Compound",
-                    "NbtCodecs.NULLABLE_COMPOUND",
+                    JavaAst.qualified("NbtCodecs.NULLABLE_COMPOUND"),
                     "NBT_COMPOUND_NULLABLE");
         if (operation.equals("Utf") && call.getArguments().size() <= 1)
             return string(call.getArguments().isEmpty() ? "32767" : integer(call.getArgument(0), source));
         if (operation.equals("ByteArray") && call.getArguments().size() <= 1)
             return new Wire(
                     "byte[]",
-                    "WireCodecs.byteArray("
-                            + (call.getArguments().isEmpty()
-                                    ? "Integer.MAX_VALUE"
-                                    : integer(call.getArgument(0), source))
-                            + ")",
+                    CodecAst.factory(
+                            "byteArray",
+                            call.getArguments().isEmpty()
+                                    ? CodecAst.unbounded()
+                                    : CodecAst.number(integer(call.getArgument(0), source))),
                     "byteArray");
         if (operation.equals("ById")
                 && call.getArguments().size() == 1
@@ -748,7 +753,7 @@ final class Analyzer {
             if (enumeration.constants().isEmpty()) throw new Unsupported("readEnum target is not an enum");
             return new Wire(
                     enumeration.generatedName(),
-                    "WireCodecs.enumOrdinal(" + enumeration.generatedName() + ".values())",
+                    JavaAst.staticCall("WireCodecs", "enumOrdinal", CodecAst.values(enumeration.generatedName())),
                     "enum:" + enumeration.originalName());
         }
         if (operation.equals("Either") && call.getArguments().size() == 2)
@@ -828,25 +833,25 @@ final class Analyzer {
             Wire scalar = scalar(operation);
             // Netty writes signed and unsigned values with the same width.
             if (operation.equals("Byte") && read.shape().equals("UNSIGNED_BYTE"))
-                return new Wire("int", "WireCodecs.UNSIGNED_BYTE", "UNSIGNED_BYTE");
+                return new Wire("int", JavaAst.qualified("WireCodecs.UNSIGNED_BYTE"), "UNSIGNED_BYTE");
             if (operation.equals("Short") && read.shape().equals("UNSIGNED_SHORT"))
-                return new Wire("int", "WireCodecs.UNSIGNED_SHORT", "UNSIGNED_SHORT");
+                return new Wire("int", JavaAst.qualified("WireCodecs.UNSIGNED_SHORT"), "UNSIGNED_SHORT");
             return scalar;
         }
         if (operation.equals("Utf") && call.getArguments().size() <= 2)
             return string(call.getArguments().size() == 1 ? "32767" : integer(call.getArgument(1), source));
         if (operation.equals("ResourceKey") && call.getArguments().size() == 1)
-            return new Wire("net.kyori.adventure.key.Key", "WireCodecs.IDENTIFIER", "IDENTIFIER");
+            return new Wire("net.kyori.adventure.key.Key", JavaAst.qualified("WireCodecs.IDENTIFIER"), "IDENTIFIER");
         if (operation.equals("Nbt") && call.getArguments().size() == 1)
             return new Wire(
                     "org.stackanvil.packetforge.commons.NbtTag.Compound",
-                    "NbtCodecs.NULLABLE_COMPOUND",
+                    JavaAst.qualified("NbtCodecs.NULLABLE_COMPOUND"),
                     "NBT_COMPOUND_NULLABLE");
         if (operation.equals("Enum")
                 && call.getArguments().size() == 1
                 && read.shape().startsWith("enum:")) return read;
         if (operation.equals("ByteArray") && call.getArguments().size() == 1)
-            return new Wire("byte[]", "WireCodecs.byteArray(Integer.MAX_VALUE)", "byteArray");
+            return new Wire("byte[]", CodecAst.factory("byteArray", CodecAst.unbounded()), "byteArray");
         if (operation.equals("Either") && call.getArguments().size() == 3)
             return either(writerFunction(call.getArgument(1), source), writerFunction(call.getArgument(2), source));
         if (Set.of("Nullable", "Optional", "Collection").contains(operation)
@@ -863,11 +868,12 @@ final class Analyzer {
     static Wire either(Wire left, Wire right) {
         return new Wire(
                 "org.stackanvil.packetforge.commons.Either<" + boxed(left.type()) + ", " + boxed(right.type()) + ">",
-                "WireCodecs.either(" + left.codec() + ", " + right.codec() + ")",
+                CodecAst.factory("either", left.codec(), right.codec()),
                 "either<" + left.shape() + "," + right.shape() + ">");
     }
 
-    static final Wire VECTOR = new Wire("org.stackanvil.packetforge.commons.Vector3", "VectorCodecs.DOUBLE", "VECTOR3");
+    static final Wire VECTOR =
+            new Wire("org.stackanvil.packetforge.commons.Vector3", JavaAst.qualified("VectorCodecs.DOUBLE"), "VECTOR3");
     private static final AstPattern READ_VECTOR =
             AstPattern.expression("new $Vector($in.readDouble(), $in.readDouble(), $in.readDouble())");
     private static final AstPattern WRITE_VECTOR = AstPattern.statement("""
@@ -979,7 +985,8 @@ final class Analyzer {
             Wire patch = componentPatch(field.equals("OPTIONAL_UNTRUSTED_STREAM_CODEC"));
             return new Wire(
                     "org.stackanvil.packetforge.commons.ItemStack",
-                    "ComponentCodecs.itemStack(" + patch.codec() + ", " + !field.equals("STREAM_CODEC") + ")",
+                    JavaAst.staticCall(
+                            "ComponentCodecs", "itemStack", patch.codec(), JavaAst.bool(!field.equals("STREAM_CODEC"))),
                     "ITEM_STACK(" + field + ")<" + patch.shape() + ">");
         }
         var target = index.source(owner);
@@ -1001,7 +1008,7 @@ final class Analyzer {
                 }
             }
             Model nested = model(owner);
-            return new Wire(nested.generatedName(), nested.generatedName() + ".CODEC", "model:" + owner);
+            return new Wire(nested.generatedName(), CodecAst.model(nested.generatedName()), "model:" + owner);
         }
         Expression initializer = target.initializer(field);
         String key = owner + "." + field;
@@ -1018,11 +1025,8 @@ final class Analyzer {
         String name = table.shape().substring("dispatch:".length());
         return new Wire(
                 "org.stackanvil.packetforge.commons.ComponentPatch",
-                "WireCodecs.lazy(() -> ComponentCodecs.patch(org.stackanvil.packetforge.protocol.GeneratedWireCodecs."
-                        + name
-                        + "_types(), "
-                        + delimited
-                        + "))",
+                CodecAst.lazy(JavaAst.staticCall(
+                        "ComponentCodecs", "patch", CodecAst.tableMethod(name, "_types"), JavaAst.bool(delimited))),
                 "COMPONENT_PATCH:" + name);
     }
 
@@ -1054,7 +1058,7 @@ final class Analyzer {
             Wire inner = codec(call.getArgument(0), source);
             return new Wire(
                     "org.stackanvil.packetforge.commons.NumericBounds<" + boxed(inner.type()) + ">",
-                    "NumericBounds.codec(" + inner.codec() + ")",
+                    JavaAst.staticCall("NumericBounds", "codec", inner.codec()),
                     "bounds<" + inner.shape() + ">");
         }
         if (owner.equals("EnumStreamCodec")
@@ -1101,13 +1105,12 @@ final class Analyzer {
         if (bounds.size() != 1) throw new Unsupported("Item validation has no unambiguous count range");
         return new Wire(
                 inner.type(),
-                "ComponentCodecs.validatedCount("
-                        + inner.codec()
-                        + ", "
-                        + integer(bounds.getFirst().getArgument(0), item)
-                        + ", "
-                        + integer(bounds.getFirst().getArgument(1), item)
-                        + ")",
+                JavaAst.staticCall(
+                        "ComponentCodecs",
+                        "validatedCount",
+                        inner.codec(),
+                        CodecAst.number(integer(bounds.getFirst().getArgument(0), item)),
+                        CodecAst.number(integer(bounds.getFirst().getArgument(1), item))),
                 inner.shape(),
                 item.name() + "#validatedStreamCodec:CODEC");
     }
@@ -1118,8 +1121,7 @@ final class Analyzer {
                 || !(lambda.getBody() instanceof ExpressionStmt statement))
             throw new Unsupported("Expected a recursive codec lambda");
         String generated = index.generated(source.name());
-        Wire reference =
-                new Wire(generated, "WireCodecs.lazy(() -> " + generated + ".CODEC)", "model:" + source.name());
+        Wire reference = new Wire(generated, CodecAst.lazy(CodecAst.model(generated)), "model:" + source.name());
         return codec(
                 ObjectProjection.substitute(
                         statement.getExpression(), Map.of(lambda.getParameter(0).getNameAsString(), bind(reference))),
@@ -1149,7 +1151,7 @@ final class Analyzer {
         return TextWire.nbt(value, source, index, trusted)
                 .orElseGet(() -> new Wire(
                         "org.stackanvil.packetforge.commons.NbtTag",
-                        trusted ? "NbtCodecs.TRUSTED_TAG" : "NbtCodecs.TAG",
+                        JavaAst.qualified(trusted ? "NbtCodecs.TRUSTED_TAG" : "NbtCodecs.TAG"),
                         "NBT:" + source.name() + "#" + value));
     }
 
@@ -1159,12 +1161,19 @@ final class Analyzer {
         Wire inner = codec(call.getScope().get(), source);
         if (decode.equals("Instant::ofEpochMilli")
                 && encode.equals("Instant::toEpochMilli")
-                && inner.shape().equals("LONG")) return new Wire("java.time.Instant", "WireCodecs.INSTANT", "INSTANT");
+                && inner.shape().equals("LONG"))
+            return new Wire("java.time.Instant", JavaAst.qualified("WireCodecs.INSTANT"), "INSTANT");
         if (decode.equals("Short::intValue")
                 && encode.equals("Integer::shortValue")
                 && inner.shape().equals("SHORT"))
             return new Wire(
-                    "int", "WireCodecs.mapped(WireCodecs.SHORT, Short::intValue, Integer::shortValue)", "SHORT_AS_INT");
+                    "int",
+                    CodecAst.factory(
+                            "mapped",
+                            JavaAst.qualified("WireCodecs.SHORT"),
+                            JavaAst.methodReference("Short", "intValue"),
+                            JavaAst.methodReference("Integer", "shortValue")),
+                    "SHORT_AS_INT");
         if (decode.equals("ResourceKey::createRegistryKey")
                 && encode.equals("ResourceKey::identifier")
                 && inner.shape().equals("IDENTIFIER")) return inner;
@@ -1413,11 +1422,11 @@ final class Analyzer {
 
     static Wire scalar(String operation) {
         String[] spec = SCALARS.get(operation).split(":", 2);
-        return new Wire(spec[1], "WireCodecs." + spec[0], spec[0]);
+        return new Wire(spec[1], JavaAst.field(JavaAst.name("WireCodecs"), spec[0]), spec[0]);
     }
 
     static Wire string(String max) {
-        return new Wire("String", "WireCodecs.string(" + max + ")", "UTF8");
+        return new Wire("String", CodecAst.factory("string", CodecAst.number(max)), "UTF8");
     }
 
     static Wire container(String kind, Wire inner, String max) {
@@ -1428,12 +1437,7 @@ final class Analyzer {
             case "nullable" -> boxed(inner.type());
             default -> throw new Unsupported("Unknown container: " + kind);
         };
-        String codec = "WireCodecs."
-                + kind
-                + "("
-                + inner.codec()
-                + (Set.of("list", "set").contains(kind) ? ", " + max : "")
-                + ")";
+        var codec = CodecAst.container(kind, inner.codec(), max);
         return new Wire(type, codec, kind + "<" + inner.shape() + ">");
     }
 
@@ -1451,7 +1455,7 @@ final class Analyzer {
     }
 
     static Wire modelWire(Model model) {
-        return new Wire(model.generatedName(), model.generatedName() + ".CODEC", "model:" + model.originalName());
+        return new Wire(model.generatedName(), CodecAst.model(model.generatedName()), "model:" + model.originalName());
     }
 
     private static final AstPattern FIELD_GETTER = AstPattern.expression("$value.$field");

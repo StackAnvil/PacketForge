@@ -98,7 +98,7 @@ final class MovementDeltaAnalyzer {
             throw new Unsupported("Movement-delta value records changed");
         return new Wire(
                 "org.stackanvil.packetforge.commons.MovementDelta",
-                "",
+                null,
                 "program-dependent:MOVEMENT_DELTA",
                 source.name() + "#read/write");
     }

@@ -59,10 +59,11 @@ class LoginQueryAnalyzerTest {
                 fields.stream().map(Analyzer.Field::name).toList());
         assertEquals("net.kyori.adventure.key.Key", fields.get(1).read().type());
         assertEquals("net.kyori.adventure.key.Key", fields.get(1).write().type());
-        assertEquals("WireCodecs.remainingBytes(7)", fields.get(2).read().codec());
+        assertEquals(
+                "WireCodecs.remainingBytes(7)", fields.get(2).read().codec().toString());
         assertEquals(
                 "WireCodecs.remainingBytes(Integer.MAX_VALUE)",
-                fields.get(2).write().codec());
+                fields.get(2).write().codec().toString());
         assertTrue(fields.get(2).read().projection().contains("discarded-query-data"));
     }
 

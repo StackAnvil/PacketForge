@@ -8,7 +8,7 @@ import org.junit.jupiter.api.Test;
 import org.stackanvil.packetforge.generator.SourceIndex.Unsupported;
 
 class PayloadApiTest {
-    private static final Wire INT = new Wire("int", "WireCodecs.VAR_INT", "VAR_INT");
+    private static final Wire INT = new Wire("int", JavaAst.qualified("WireCodecs.VAR_INT"), "VAR_INT");
 
     private static Dispatch table(String name, String source, String field, DispatchCase... cases) {
         return new Dispatch(
@@ -17,7 +17,7 @@ class PayloadApiTest {
                 List.of(cases),
                 source,
                 "fixture",
-                new Wire("org.stackanvil.packetforge.commons.Variant<Integer>", "", "dispatch:" + name),
+                new Wire("org.stackanvil.packetforge.commons.Variant<Integer>", null, "dispatch:" + name),
                 "",
                 field);
     }
@@ -29,7 +29,7 @@ class PayloadApiTest {
         var api = new PayloadApi(List.of(first, second));
         var wire = new Wire(
                 "java.util.Map<org.stackanvil.packetforge.commons.Variant<Integer>, java.util.List<org.stackanvil.packetforge.commons.Variant<Integer>>>",
-                "fixture",
+                JavaAst.qualified("fixture"),
                 "map<dispatch:dispatch_1,list<dispatch:dispatch_2>>",
                 "projection");
         var model =
@@ -60,7 +60,7 @@ class PayloadApiTest {
                 new DispatchCase("1", INT, "minecraft:a_b"));
         assertThrows(Unsupported.class, () -> new PayloadApi(List.of(collision)));
         assertThrows(Unsupported.class, () -> api.type("dispatch_404"));
-        var broken = new Wire("int", "fixture", "dispatch:dispatch_1");
+        var broken = new Wire("int", JavaAst.qualified("fixture"), "dispatch:dispatch_1");
         var model = new Model(
                 "Fixture", "Fixture", List.of(new Field("value", "source", broken, broken)), List.of(), false);
         assertThrows(Unsupported.class, () -> api.models(List.of(model)));

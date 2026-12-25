@@ -33,32 +33,12 @@ final class EnumDispatch {
 
     static Wire register(
             Analyzer analyzer, String table, Wire key, List<DispatchCase> cases, String enumName, String origin) {
-        String entries = String.join(
-                ", ",
-                cases.stream()
-                        .map(c -> "java.util.Map.entry("
-                                + key.type()
-                                + "."
-                                + c.key()
-                                + ", (PacketCodec<?>) "
-                                + c.value().codec()
-                                + ")")
-                        .toList());
         Wire implementation = new Wire(
                 "org.stackanvil.packetforge.commons.Variant<" + key.type() + ">",
-                "WireCodecs.dispatch("
-                        + key.codec()
-                        + ", java.util.Map.<"
-                        + key.type()
-                        + ", PacketCodec<?>>ofEntries("
-                        + entries
-                        + "))",
+                CodecAst.dispatch(key, cases, null),
                 "dispatch:" + table);
         analyzer.dispatches.put(
                 table, new Dispatch(table, key, List.copyOf(cases), enumName, origin, implementation, "", ""));
-        return new Wire(
-                implementation.type(),
-                "org.stackanvil.packetforge.protocol.GeneratedWireCodecs." + table,
-                implementation.shape());
+        return new Wire(implementation.type(), CodecAst.table(table), implementation.shape());
     }
 }

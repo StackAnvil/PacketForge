@@ -43,9 +43,11 @@ final class ComponentTypesEmitter {
                     parsed(parser.parseType(
                             "DataComponentType<" + Analyzer.boxed(branch.value().type()) + ">")),
                     name,
-                    parsed(parser.parseExpression("new DataComponentType<>("
-                            + branch.key() + ", Key.key(\"" + branch.name()
-                            + "\"), WireCodecs.lazy(() -> " + branch.value().codec() + "))")),
+                    JavaAst.object(
+                            JavaAst.classType("DataComponentType").setDiamondOperator(),
+                            CodecAst.number(branch.key()),
+                            JavaAst.staticCall("Key", "key", JavaAst.string(branch.name())),
+                            CodecAst.lazy(branch.value().codec())),
                     PUBLIC,
                     STATIC,
                     FINAL);

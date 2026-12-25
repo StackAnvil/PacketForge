@@ -36,11 +36,6 @@ final class JavaAst {
         }
     }
 
-    /** Parses an existing codec or discriminator fragment that is still stored as IR text. */
-    static Expression expression(String source) {
-        return parsed(PARSER.parseExpression(source));
-    }
-
     static NameExpr name(String name) {
         return new NameExpr(name);
     }

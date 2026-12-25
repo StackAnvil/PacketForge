@@ -291,7 +291,7 @@ final class ImperativeTranslator extends ModifierVisitor<Void> {
                 JavaAst.lambda(
                         "$packetforge_optional_value",
                         JavaAst.call(
-                                JavaAst.expression(wire.codec()),
+                                wire.codec(),
                                 "encode",
                                 JavaAst.name(buffer),
                                 JavaAst.name("$packetforge_optional_value"))));
@@ -451,11 +451,11 @@ final class ImperativeTranslator extends ModifierVisitor<Void> {
     }
 
     private Expression decode(Wire wire) {
-        return JavaAst.call(JavaAst.expression(wire.codec()), "decode", JavaAst.name(buffer));
+        return JavaAst.call(wire.codec(), "decode", JavaAst.name(buffer));
     }
 
     private Expression encode(Wire wire, Expression value) {
-        return JavaAst.call(JavaAst.expression(wire.codec()), "encode", JavaAst.name(buffer), value);
+        return JavaAst.call(wire.codec(), "encode", JavaAst.name(buffer), value);
     }
 
     @Override

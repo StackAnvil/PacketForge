@@ -6,12 +6,18 @@ import static org.stackanvil.packetforge.generator.Analyzer.*;
 record RemainingBytes(String limit, String projection) {
     Wire readWire() {
         return new Wire(
-                "byte[]", "WireCodecs.remainingBytes(" + limit + ")", "remainingBytes(" + limit + ")", projection);
+                "byte[]",
+                CodecAst.factory("remainingBytes", CodecAst.number(limit)),
+                "remainingBytes(" + limit + ")",
+                projection);
     }
 
     Wire writeWire() {
         return new Wire(
-                "byte[]", "WireCodecs.remainingBytes(Integer.MAX_VALUE)", "remainingBytes(2147483647)", projection);
+                "byte[]",
+                CodecAst.factory("remainingBytes", CodecAst.unbounded()),
+                "remainingBytes(2147483647)",
+                projection);
     }
 
     Field field(String name) {

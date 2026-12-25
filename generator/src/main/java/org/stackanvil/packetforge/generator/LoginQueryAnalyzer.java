@@ -69,13 +69,13 @@ final class LoginQueryAnalyzer {
             payloadRead = call;
         }
         var fallback = QueryPayloadFallback.parse(analyzer, payloadRead, answer, source);
-        Wire transaction = new Wire("int", "WireCodecs.VAR_INT", "VAR_INT");
+        Wire transaction = new Wire("int", JavaAst.qualified("WireCodecs.VAR_INT"), "VAR_INT");
         List<Field> fields = new ArrayList<>();
         fields.add(new Field("transactionId", "int", transaction, transaction));
         if (!answer) {
             Wire channel = new Wire(
                     "net.kyori.adventure.key.Key",
-                    "WireCodecs.IDENTIFIER",
+                    JavaAst.qualified("WireCodecs.IDENTIFIER"),
                     "IDENTIFIER",
                     source.name() + "#payload.id");
             fields.add(new Field("channel", "Identifier", channel, channel));

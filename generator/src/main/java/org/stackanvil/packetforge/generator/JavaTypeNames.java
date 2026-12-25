@@ -28,10 +28,8 @@ final class JavaTypeNames {
         return rename(parsed(parser.parseType(source))).toString();
     }
 
-    String expression(String source) {
-        return source.isBlank()
-                ? source
-                : rename(parsed(parser.parseExpression(source))).toString();
+    Expression expression(Expression source) {
+        return source == null ? null : rename(source);
     }
 
     BlockStmt block(BlockStmt block) {
@@ -65,7 +63,7 @@ final class JavaTypeNames {
             if (replacement == null) continue;
             int split = replacement.lastIndexOf('.');
             if (split < 0) throw new Unsupported("Qualified Java symbol lost its owner: " + qualified);
-            field.setScope(parsed(parser.parseExpression(replacement.substring(0, split))));
+            field.setScope(JavaAst.qualified(replacement.substring(0, split)));
             field.setName(replacement.substring(split + 1));
         }
         for (var name : root.findAll(NameExpr.class)) {

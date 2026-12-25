@@ -37,7 +37,7 @@ class EnumDiscriminatorTest {
         var discriminator = read(fixture(), "input.readEnum(Kind.class)");
         assertEquals("fixture.Kind", discriminator.name());
         assertEquals("enum:fixture.Kind", discriminator.wire().shape());
-        assertTrue(discriminator.wire().codec().startsWith("WireCodecs.enumOrdinal("));
+        assertTrue(discriminator.wire().codec().toString().startsWith("WireCodecs.enumOrdinal("));
     }
 
     @Test

@@ -17,11 +17,12 @@ import org.stackanvil.packetforge.generator.Analyzer.Wire;
 
 class SchemaGraphTest {
     private static final String TYPES = "org.stackanvil.packetforge.protocol.type.fixture.";
-    private static final Wire INT = new Wire("int", "WireCodecs.VAR_INT", "VAR_INT");
+    private static final Wire INT = new Wire("int", JavaAst.qualified("WireCodecs.VAR_INT"), "VAR_INT");
 
     @Test
     void componentReferencesRequireTheCompleteRegistryAndItsPayloadDependencies() {
-        var reference = new Wire("int", "WireCodecs.VAR_INT", "REGISTRY:Registries.DATA_COMPONENT_TYPE");
+        var reference =
+                new Wire("int", JavaAst.qualified("WireCodecs.VAR_INT"), "REGISTRY:Registries.DATA_COMPONENT_TYPE");
         var root = model("Root", field("component", reference));
         var missing = new SchemaGraph(Map.of("Root", root), List.of());
         assertEquals("Unresolved data-component registry types", missing.missing(registration("Root", null)));
@@ -33,7 +34,9 @@ class SchemaGraphTest {
                 "fixture.Components",
                 "fixture",
                 new Wire(
-                        "org.stackanvil.packetforge.commons.Variant<Integer>", "WireCodecs.UNIT", "dispatch:component"),
+                        "org.stackanvil.packetforge.commons.Variant<Integer>",
+                        JavaAst.qualified("WireCodecs.UNIT"),
+                        "dispatch:component"),
                 "DATA_COMPONENT_TYPE");
         var graph = new SchemaGraph(Map.of("Root", root, "Leaf", leaf), List.of(components));
         var selection = graph.select(List.of(registration("Root", null)));
@@ -118,9 +121,13 @@ class SchemaGraphTest {
     @Test
     void prunesDeadSchemasAndIgnoresDiagnosticText() {
         String diagnostic = TYPES + "Missing GeneratedWireCodecs.absent";
-        Wire text = new Wire("String", "WireCodecs.unit(\"" + diagnostic + "\")", diagnostic, diagnostic);
+        Wire text = new Wire(
+                "String",
+                StaticJavaParser.parseExpression("WireCodecs.unit(\"" + diagnostic + "\")"),
+                diagnostic,
+                diagnostic);
         Model root = model("Root", field("text", text));
-        Model dead = model("Dead", field("broken", new Wire("?", "invalid(", "")));
+        Model dead = model("Dead", field("broken", new Wire("?", JavaAst.qualified("WireCodecs.INT"), "")));
         var graph = new SchemaGraph(Map.of("Root", root, "Dead", dead), List.of(table("dead", wire("Missing"), null)));
         assertEquals("", graph.missing(registration("Root", null)));
         var selection = graph.select(List.of(registration("Root", null)));
@@ -154,12 +161,14 @@ class SchemaGraphTest {
     }
 
     private static Wire wire(String name) {
-        return new Wire(TYPES + name, TYPES + name + ".CODEC", "model:" + name);
+        return new Wire(TYPES + name, StaticJavaParser.parseExpression(TYPES + name + ".CODEC"), "model:" + name);
     }
 
     private static Wire tableWire(String name) {
         return new Wire(
-                "Object", "org.stackanvil.packetforge.protocol.GeneratedWireCodecs." + name, "dispatch:" + name);
+                "Object",
+                StaticJavaParser.parseExpression("org.stackanvil.packetforge.protocol.GeneratedWireCodecs." + name),
+                "dispatch:" + name);
     }
 
     private static Dispatch table(String name, Wire value, Wire fallback) {

@@ -10,7 +10,7 @@ import org.junit.jupiter.api.Test;
 class ModelJavaEmitterTest {
     @Test
     void invalidModelFragmentsIdentifyTheClassBeforeWritingSource() {
-        var broken = new Analyzer.Wire("String", "invalid(", "fixture");
+        var broken = new Analyzer.Wire("invalid(", JavaAst.qualified("WireCodecs.INT"), "fixture");
         var model = new Analyzer.Model(
                 "fixture.Broken",
                 "org.stackanvil.packetforge.protocol.type.fixture.Broken",

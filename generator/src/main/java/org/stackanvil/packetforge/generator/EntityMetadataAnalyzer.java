@@ -85,21 +85,10 @@ final class EntityMetadataAnalyzer {
                     + gaps.getFirst().reason());
         }
         analyzer.registryGaps.remove("ENTITY_DATA_SERIALIZERS");
-        String entries = String.join(
-                ", ",
-                cases.stream()
-                        .map(c -> "java.util.Map.entry("
-                                + c.key()
-                                + ", (PacketCodec<?>) "
-                                + c.value().codec()
-                                + ")")
-                        .toList());
-        Wire key = new Wire("int", "WireCodecs.VAR_INT", "ENTITY_DATA_SERIALIZER_ID");
+        Wire key = new Wire("int", JavaAst.qualified("WireCodecs.VAR_INT"), "ENTITY_DATA_SERIALIZER_ID");
         Wire implementation = new Wire(
                 "org.stackanvil.packetforge.commons.Variant<Integer>",
-                "WireCodecs.dispatch(WireCodecs.VAR_INT, java.util.Map.<Integer, PacketCodec<?>>ofEntries("
-                        + entries
-                        + "))",
+                CodecAst.dispatch(key, cases, null),
                 "dispatch:" + name);
         Dispatch definition = new Dispatch(
                 name,
@@ -116,9 +105,7 @@ final class EntityMetadataAnalyzer {
 
     private Wire reference(Dispatch definition) {
         return new Wire(
-                definition.implementation().type(),
-                "org.stackanvil.packetforge.protocol.GeneratedWireCodecs." + definition.name(),
-                "dispatch:" + definition.name());
+                definition.implementation().type(), CodecAst.table(definition.name()), "dispatch:" + definition.name());
     }
 
     Wire read(MethodCallExpr call, String input, SourceIndex.Source source) {
@@ -190,7 +177,7 @@ final class EntityMetadataAnalyzer {
         Wire table = table();
         return new Wire(
                 "java.util.List<org.stackanvil.packetforge.commons.MetadataEntry>",
-                "MetadataCodecs.entries(" + table.codec() + ")",
+                JavaAst.staticCall("MetadataCodecs", "entries", table.codec()),
                 "metadata<" + table.shape() + ">");
     }
 

@@ -68,7 +68,8 @@ class StatusWireTest {
         var wire = lower(STATUS);
         assertEquals("org.stackanvil.packetforge.commons.status.ServerStatus", wire.type());
         assertEquals(
-                "org.stackanvil.packetforge.commons.status.StatusCodecs.status(JsonCodecs.json(32767))", wire.codec());
+                "org.stackanvil.packetforge.commons.status.StatusCodecs.status(JsonCodecs.json(32767))",
+                wire.codec().toString());
     }
 
     @Test

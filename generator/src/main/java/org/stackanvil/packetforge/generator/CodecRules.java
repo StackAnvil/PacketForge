@@ -29,62 +29,99 @@ final class CodecRules {
             Map.entry("CONTAINER_ID", "ContainerId"));
 
     private static final Map<String, Wire> BUFFER_FIELDS = Map.ofEntries(
-            Map.entry("TAG", new Wire("org.stackanvil.packetforge.commons.NbtTag", "NbtCodecs.TAG", "NBT")),
+            Map.entry(
+                    "TAG",
+                    new Wire("org.stackanvil.packetforge.commons.NbtTag", JavaAst.qualified("NbtCodecs.TAG"), "NBT")),
             Map.entry(
                     "TRUSTED_TAG",
-                    new Wire("org.stackanvil.packetforge.commons.NbtTag", "NbtCodecs.TRUSTED_TAG", "NBT")),
+                    new Wire(
+                            "org.stackanvil.packetforge.commons.NbtTag",
+                            JavaAst.qualified("NbtCodecs.TRUSTED_TAG"),
+                            "NBT")),
             Map.entry(
                     "COMPOUND_TAG",
                     new Wire(
                             "org.stackanvil.packetforge.commons.NbtTag.Compound",
-                            "NbtCodecs.COMPOUND",
+                            JavaAst.qualified("NbtCodecs.COMPOUND"),
                             "NBT_COMPOUND")),
             Map.entry(
                     "TRUSTED_COMPOUND_TAG",
                     new Wire(
                             "org.stackanvil.packetforge.commons.NbtTag.Compound",
-                            "NbtCodecs.compound(Integer.MAX_VALUE, 512, false)",
+                            JavaAst.staticCall(
+                                    "NbtCodecs",
+                                    "compound",
+                                    CodecAst.unbounded(),
+                                    JavaAst.integer(512),
+                                    JavaAst.bool(false)),
                             "NBT_COMPOUND")),
             Map.entry(
                     "OPTIONAL_COMPOUND_TAG",
                     new Wire(
                             "java.util.Optional<org.stackanvil.packetforge.commons.NbtTag.Compound>",
-                            "NbtCodecs.OPTIONAL_COMPOUND",
+                            JavaAst.qualified("NbtCodecs.OPTIONAL_COMPOUND"),
                             "optional<NBT_COMPOUND>")),
             Map.entry(
                     "OPTIONAL_VAR_INT",
-                    new Wire("java.util.OptionalInt", "WireCodecs.OPTIONAL_VAR_INT", "OPTIONAL_VAR_INT")),
+                    new Wire(
+                            "java.util.OptionalInt",
+                            JavaAst.qualified("WireCodecs.OPTIONAL_VAR_INT"),
+                            "OPTIONAL_VAR_INT")),
             Map.entry(
                     "X509_XDH_PUBLIC_KEY",
-                    new Wire("java.security.PublicKey", "CryptoCodecs.XDH_PUBLIC_KEY", "X509_XDH_PUBLIC_KEY")),
-            Map.entry("PUBLIC_KEY", new Wire("java.security.PublicKey", "CryptoCodecs.PUBLIC_KEY", "PUBLIC_KEY")),
+                    new Wire(
+                            "java.security.PublicKey",
+                            JavaAst.qualified("CryptoCodecs.XDH_PUBLIC_KEY"),
+                            "X509_XDH_PUBLIC_KEY")),
+            Map.entry(
+                    "PUBLIC_KEY",
+                    new Wire("java.security.PublicKey", JavaAst.qualified("CryptoCodecs.PUBLIC_KEY"), "PUBLIC_KEY")),
             Map.entry(
                     "X509_RSA_PUBLIC_KEY",
-                    new Wire("java.security.PublicKey", "CryptoCodecs.PUBLIC_KEY", "PUBLIC_KEY")),
+                    new Wire("java.security.PublicKey", JavaAst.qualified("CryptoCodecs.PUBLIC_KEY"), "PUBLIC_KEY")),
             Map.entry(
                     "GAME_PROFILE_PROPERTIES",
                     new Wire(
                             "java.util.List<org.stackanvil.packetforge.commons.ProfileProperty>",
-                            "WireCodecs.list(ProfileProperty.CODEC, 16)",
+                            CodecAst.factory("list", CodecAst.model("ProfileProperty"), JavaAst.integer(16)),
                             "list<PROFILE_PROPERTY>")),
             Map.entry("LONG_ARRAY", scalar("LongArray")),
             Map.entry(
                     "RGB_COLOR",
                     new Wire(
                             "int",
-                            "WireCodecs.of(b -> 0xff000000 | b.readUnsignedMedium(), (b, v) -> b.writeMedium(v))",
+                            CodecAst.factory(
+                                    "of",
+                                    JavaAst.lambda(
+                                            "b",
+                                            JavaAst.binary(
+                                                    BinaryExpr.Operator.BINARY_OR,
+                                                    new IntegerLiteralExpr("0xff000000"),
+                                                    JavaAst.call(JavaAst.name("b"), "readUnsignedMedium"))),
+                                    JavaAst.lambda(
+                                            List.of("b", "v"),
+                                            JavaAst.call(JavaAst.name("b"), "writeMedium", JavaAst.name("v")))),
                             "RGB_COLOR")),
-            Map.entry("ROTATION_BYTE", new Wire("float", "VectorCodecs.ROTATION_BYTE", "ROTATION_BYTE")),
+            Map.entry(
+                    "ROTATION_BYTE",
+                    new Wire("float", JavaAst.qualified("VectorCodecs.ROTATION_BYTE"), "ROTATION_BYTE")),
             Map.entry(
                     "VECTOR3F",
-                    new Wire("org.stackanvil.packetforge.commons.FloatVector3", "VectorCodecs.FLOAT", "VECTOR3F")),
+                    new Wire(
+                            "org.stackanvil.packetforge.commons.FloatVector3",
+                            JavaAst.qualified("VectorCodecs.FLOAT"),
+                            "VECTOR3F")),
             Map.entry(
                     "QUATERNIONF",
                     new Wire(
-                            "org.stackanvil.packetforge.commons.Quaternion", "VectorCodecs.QUATERNION", "QUATERNIONF")),
-            Map.entry("BIT_SET", new Wire("java.util.BitSet", "WireCodecs.BIT_SET", "BIT_SET")),
+                            "org.stackanvil.packetforge.commons.Quaternion",
+                            JavaAst.qualified("VectorCodecs.QUATERNION"),
+                            "QUATERNIONF")),
+            Map.entry("BIT_SET", new Wire("java.util.BitSet", JavaAst.qualified("WireCodecs.BIT_SET"), "BIT_SET")),
             Map.entry("STRING_UTF8", string("32767")),
-            Map.entry("BYTE_ARRAY", new Wire("byte[]", "WireCodecs.byteArray(Integer.MAX_VALUE)", "byteArray")));
+            Map.entry(
+                    "BYTE_ARRAY",
+                    new Wire("byte[]", CodecAst.factory("byteArray", CodecAst.unbounded()), "byteArray")));
     private static final Map<String, Wire> DOMAIN_FIELDS = Map.ofEntries(
             Map.entry("net.minecraft.resources.Identifier.STREAM_CODEC", scalar("Identifier")),
             Map.entry("net.minecraft.core.UUIDUtil.STREAM_CODEC", scalar("UUID")),
@@ -92,15 +129,16 @@ final class CodecRules {
             Map.entry("net.minecraft.world.phys.Vec3.STREAM_CODEC", VECTOR),
             Map.entry(
                     "net.minecraft.world.phys.Vec3.LP_STREAM_CODEC",
-                    new Wire(VECTOR.type(), "VectorCodecs.LOW_PRECISION", "LP_VECTOR3")),
+                    new Wire(VECTOR.type(), JavaAst.qualified("VectorCodecs.LOW_PRECISION"), "LP_VECTOR3")),
             Map.entry("net.minecraft.world.level.ChunkPos.STREAM_CODEC", scalar("ChunkPos")),
             Map.entry("net.minecraft.resources.ResourceKey.REGISTRY_STREAM_CODEC", scalar("Identifier")),
             Map.entry(
                     "net.minecraft.core.component.DataComponentType.STREAM_CODEC",
-                    new Wire("int", "WireCodecs.VAR_INT", "REGISTRY:Registries.DATA_COMPONENT_TYPE")),
+                    new Wire(
+                            "int", JavaAst.qualified("WireCodecs.VAR_INT"), "REGISTRY:Registries.DATA_COMPONENT_TYPE")),
             Map.entry(
                     "net.minecraft.network.syncher.EntityDataSerializers.OPTIONAL_BLOCK_STATE_CODEC",
-                    new Wire("int", "WireCodecs.VAR_INT", "OPTIONAL_BLOCK_STATE_ID")),
+                    new Wire("int", JavaAst.qualified("WireCodecs.VAR_INT"), "OPTIONAL_BLOCK_STATE_ID")),
             Map.entry(
                     "net.minecraft.network.syncher.EntityDataSerializers.OPTIONAL_UNSIGNED_INT_CODEC",
                     BUFFER_FIELDS.get("OPTIONAL_VAR_INT")));
@@ -121,19 +159,22 @@ final class CodecRules {
             rule("ByteBufCodecs.stringUtf8($$max)", m -> string(m.limit())),
             rule(
                     "ByteBufCodecs.byteArray($$max)",
-                    m -> new Wire("byte[]", "WireCodecs.byteArray(" + m.limit() + ")", "byteArray")),
+                    m -> new Wire("byte[]", CodecAst.factory("byteArray", CodecAst.number(m.limit())), "byteArray")),
             rule("ByteBufCodecs.fixedSizeByteArray($$max)", m -> fixedBytes(m.limit())),
             rule("ByteBufCodecs.fixedBitSet($$max)", m -> fixedBits(m.limit())),
             rule(
                     "ByteBufCodecs.lenientJson($$max)",
-                    m -> new Wire("com.google.gson.JsonElement", "JsonCodecs.json(" + m.limit() + ")", "JSON")),
+                    m -> new Wire(
+                            "com.google.gson.JsonElement",
+                            JavaAst.staticCall("JsonCodecs", "json", CodecAst.number(m.limit())),
+                            "JSON")),
             rule("ByteBufCodecs.registry($$key)", Operands::registry),
             rule("ByteBufCodecs.holderRegistry($$key)", Operands::registry),
             rule(
                     "ByteBufCodecs.holderSet($$key)",
                     m -> new Wire(
                             "org.stackanvil.packetforge.commons.HolderSet",
-                            "WireCodecs.HOLDER_SET",
+                            JavaAst.qualified("WireCodecs.HOLDER_SET"),
                             "HOLDER_SET:" + m.expr("key"))),
             rule("ByteBufCodecs.holder($$key,$$inner)", Operands::holder),
             rule("ByteBufCodecs.optionalTagCodec($$quota)", Operands::optionalTag),
@@ -145,7 +186,8 @@ final class CodecRules {
             rule("ByteBufCodecs.collection($$factory,$$inner,$$max)", m -> m.collection(m.limit())),
             rule(
                     "StreamCodec.unit($$value)",
-                    m -> new Wire("org.stackanvil.packetforge.commons.Unit", "WireCodecs.UNIT", "UNIT")),
+                    m -> new Wire(
+                            "org.stackanvil.packetforge.commons.Unit", JavaAst.qualified("WireCodecs.UNIT"), "UNIT")),
             rule("ResourceKey.streamCodec($$registry)", m -> scalar("Identifier")),
             rule("$$inner.cast()", Operands::inner),
             rule("$$inner.apply(ByteBufCodecs::optional)", Operands::optional),
@@ -192,14 +234,14 @@ final class CodecRules {
         }
 
         Wire registry() {
-            return new Wire("int", "WireCodecs.VAR_INT", "REGISTRY:" + expr("key"));
+            return new Wire("int", JavaAst.qualified("WireCodecs.VAR_INT"), "REGISTRY:" + expr("key"));
         }
 
         Wire holder() {
             Wire direct = inner();
             return new Wire(
                     "org.stackanvil.packetforge.commons.RegistryValue<" + boxed(direct.type()) + ">",
-                    "WireCodecs.registryValue(" + direct.codec() + ")",
+                    CodecAst.factory("registryValue", direct.codec()),
                     "holder(" + expr("key") + ")<" + direct.shape() + ">");
         }
 
@@ -207,7 +249,7 @@ final class CodecRules {
             Wire key = wire("key"), value = wire("value");
             return new Wire(
                     "java.util.Map<" + boxed(key.type()) + ", " + boxed(value.type()) + ">",
-                    "WireCodecs.map(" + key.codec() + ", " + value.codec() + ", " + max + ")",
+                    CodecAst.factory("map", key.codec(), value.codec(), CodecAst.number(max)),
                     "map<" + key.shape() + "," + value.shape() + ">");
         }
 
@@ -226,7 +268,7 @@ final class CodecRules {
                     .orElse("512");
             return new Wire(
                     "java.util.Optional<org.stackanvil.packetforge.commons.NbtTag>",
-                    "NbtCodecs.optionalTag(" + bytes + ", " + depth + ")",
+                    JavaAst.staticCall("NbtCodecs", "optionalTag", CodecAst.number(bytes), CodecAst.number(depth)),
                     "optional<NBT>");
         }
 
@@ -242,8 +284,10 @@ final class CodecRules {
             if (text.isPresent() && inner.type().equals("com.google.gson.JsonElement"))
                 return new Wire(
                         text.get().type(),
-                        TextWire.codecs() + (text.get().type().endsWith(".Style") ? ".jsonStyle(" : ".json(")
-                                + inner.codec() + ")",
+                        JavaAst.staticCall(
+                                TextWire.codecs(),
+                                text.get().type().endsWith(".Style") ? "jsonStyle" : "json",
+                                inner.codec()),
                         inner.shape() + ":" + domain);
             return new Wire(inner.type(), inner.codec(), inner.shape() + ":" + domain);
         }
@@ -252,24 +296,25 @@ final class CodecRules {
     private static final AstPattern NBT_BUDGET = AstPattern.expression("new NbtAccounter($$bytes,$$depth)");
 
     private static Wire fixedBytes(String size) {
-        return new Wire("byte[]", "WireCodecs.fixedBytes(" + size + ")", "fixedBytes:" + size);
+        return new Wire("byte[]", CodecAst.factory("fixedBytes", CodecAst.number(size)), "fixedBytes:" + size);
     }
 
     private static Wire fixedBits(String bits) {
-        return new Wire("java.util.BitSet", "WireCodecs.fixedBitSet(" + bits + ")", "FIXED_BITS(" + bits + ")");
+        return new Wire(
+                "java.util.BitSet", CodecAst.factory("fixedBitSet", CodecAst.number(bits)), "FIXED_BITS(" + bits + ")");
     }
 
     private static Wire length(Wire inner, String max) {
         return new Wire(
                 inner.type(),
-                "WireCodecs.lengthPrefixed(" + inner.codec() + ", " + max + ")",
+                CodecAst.factory("lengthPrefixed", inner.codec(), CodecAst.number(max)),
                 "length(" + max + ")<" + inner.shape() + ">");
     }
 
     private static Wire fixedList(Wire inner, String size) {
         return new Wire(
                 "java.util.List<" + boxed(inner.type()) + ">",
-                "WireCodecs.fixedList(" + inner.codec() + ", " + size + ")",
+                CodecAst.factory("fixedList", inner.codec(), CodecAst.number(size)),
                 "fixedList(" + size + ")<" + inner.shape() + ">");
     }
 }

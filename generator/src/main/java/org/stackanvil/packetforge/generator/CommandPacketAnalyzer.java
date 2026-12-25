@@ -155,14 +155,16 @@ final class CommandPacketAnalyzer {
         String name = table.shape().substring("dispatch:".length());
         Wire entries = new Wire(
                 "java.util.List<org.stackanvil.packetforge.commons.CommandNode>",
-                "WireCodecs.list(CommandTreeCodecs.node(org.stackanvil.packetforge.protocol.GeneratedWireCodecs." + name
-                        + "_payloads()), Integer.MAX_VALUE)",
+                CodecAst.factory(
+                        "list",
+                        JavaAst.staticCall("CommandTreeCodecs", "node", CodecAst.tableMethod(name, "_payloads")),
+                        CodecAst.unbounded()),
                 "command-nodes<" + table.shape() + ">");
         return nodes(entry, entries);
     }
 
     private Lowered nodes(SourceIndex.Source entry, Wire entries) {
-        Wire root = new Wire("int", "WireCodecs.VAR_INT", "VAR_INT");
+        Wire root = new Wire("int", JavaAst.qualified("WireCodecs.VAR_INT"), "VAR_INT");
         return new Lowered(
                 List.of(
                         new Field("entries", "List<" + entry.name() + ">", entries, entries),
@@ -203,8 +205,10 @@ final class CommandPacketAnalyzer {
                 new Wire(
                         "java.util.List<org.stackanvil.packetforge.commons.CommandNode<" + arguments.type() + ","
                                 + suggestions.type() + ">>",
-                        "WireCodecs.list(CommandTreeCodecs.node(" + arguments.codec() + "," + suggestions.codec()
-                                + "), Integer.MAX_VALUE)",
+                        CodecAst.factory(
+                                "list",
+                                JavaAst.staticCall("CommandTreeCodecs", "node", arguments.codec(), suggestions.codec()),
+                                CodecAst.unbounded()),
                         "command-nodes<" + arguments.shape() + "," + suggestions.shape() + ">"));
     }
 

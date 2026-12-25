@@ -102,26 +102,13 @@ final class CustomPayloadAnalyzer {
         }
         String sourceKey = analyzer.codecVariants.getOrDefault(source.name(), source.name());
         String name = "dispatch_" + Integer.toUnsignedString((sourceKey + "#custom:" + limit + "#" + cases).hashCode());
-        Wire key = new Wire("net.kyori.adventure.key.Key", "WireCodecs.IDENTIFIER", "IDENTIFIER");
+        Wire key = new Wire("net.kyori.adventure.key.Key", JavaAst.qualified("WireCodecs.IDENTIFIER"), "IDENTIFIER");
         Wire fallbackWire = new RemainingBytes(
                         limit, "net.minecraft.network.protocol.common.custom.DiscardedPayload#codec")
                 .readWire();
-        String entriesCode = String.join(
-                ", ",
-                cases.stream()
-                        .map(c -> "java.util.Map.entry("
-                                + "net.kyori.adventure.key.Key.key(" + new com.google.gson.Gson().toJson(c.key()) + ")"
-                                + ", (PacketCodec<?>) "
-                                + c.value().codec()
-                                + ")")
-                        .toList());
         Wire implementation = new Wire(
                 "org.stackanvil.packetforge.commons.Variant<net.kyori.adventure.key.Key>",
-                "WireCodecs.dispatchWithFallback(WireCodecs.IDENTIFIER, java.util.Map.<net.kyori.adventure.key.Key, PacketCodec<?>>ofEntries("
-                        + entriesCode
-                        + "), "
-                        + fallbackWire.codec()
-                        + ")",
+                CodecAst.dispatch(key, cases, fallbackWire),
                 "dispatch:" + name);
         String field = sourceKey.contains("#") ? sourceKey.substring(sourceKey.indexOf('#') + 1) : "STREAM_CODEC";
         analyzer.dispatches.put(
@@ -136,9 +123,6 @@ final class CustomPayloadAnalyzer {
                         "",
                         field,
                         fallbackWire));
-        return new Wire(
-                implementation.type(),
-                "org.stackanvil.packetforge.protocol.GeneratedWireCodecs." + name,
-                implementation.shape());
+        return new Wire(implementation.type(), CodecAst.table(name), implementation.shape());
     }
 }

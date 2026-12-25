@@ -84,8 +84,11 @@ final class PayloadApi {
                         new Wire(
                                 type(table.name()),
                                 table.registry().equals("DATA_COMPONENT_TYPE")
-                                        ? "ComponentCodecs.component(DataComponentTypes.values())"
-                                        : type(table.name()) + ".CODEC",
+                                        ? JavaAst.staticCall(
+                                                "ComponentCodecs",
+                                                "component",
+                                                JavaAst.staticCall("DataComponentTypes", "values"))
+                                        : CodecAst.model(type(table.name())),
                                 table.implementation().shape()),
                         table.registry(),
                         table.sourceCodecField(),

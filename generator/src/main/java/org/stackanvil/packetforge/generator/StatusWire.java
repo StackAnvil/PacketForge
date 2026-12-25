@@ -47,7 +47,7 @@ final class StatusWire {
         validate(index);
         return Optional.of(new Wire(
                 "org.stackanvil.packetforge.commons.status.ServerStatus",
-                "org.stackanvil.packetforge.commons.status.StatusCodecs.status(" + json.codec() + ")",
+                JavaAst.staticCall("org.stackanvil.packetforge.commons.status.StatusCodecs", "status", json.codec()),
                 json.shape() + ":" + expression));
     }
 
