@@ -115,62 +115,42 @@ final class CommandPacketAnalyzer {
         this.analyzer = analyzer;
     }
 
+    record Layout(SourceIndex.Source entry, String stubReader, boolean registryBacked) {}
+
     Lowered lower(Expression codec, SourceIndex.Source source) {
-        var entry = inspect(codec, source);
-        if (codec instanceof MethodCallExpr call && call.getNameAsString().equals("mapStream")) {
-            Wire arguments = analyzer.codec(
-                    new FieldAccessExpr(new NameExpr("SerializableArgumentTypes"), "STREAM_CODEC"), source);
-            Wire suggestions = analyzer.codec(
-                    new FieldAccessExpr(new NameExpr("SerializableSuggestionTypes"), "STREAM_CODEC"), source);
-            Wire nodes = new Wire(
-                    "java.util.List<org.stackanvil.packetforge.commons.CommandNode<" + arguments.type() + ","
-                            + suggestions.type() + ">>",
-                    "WireCodecs.list(CommandTreeCodecs.node(" + arguments.codec() + "," + suggestions.codec()
-                            + "), Integer.MAX_VALUE)",
-                    "command-nodes<" + arguments.shape() + "," + suggestions.shape() + ">");
-            return nodes(entry, nodes);
-        }
-        return layout(entry, new CommandArgumentAnalyzer(analyzer).table());
+        var layout = inspect(codec, source);
+        if (!layout.registryBacked()) return legacyNodes(layout.entry(), new CommandArgumentAnalyzer(analyzer).table());
+        return registryNodes(layout.entry(), source.method(layout.stubReader(), 2), source);
     }
 
-    SourceIndex.Source inspect(Expression codec, SourceIndex.Source source) {
+    Layout inspect(Expression codec, SourceIndex.Source source) {
         var mapped = AstPattern.expression(
                         "$raw.mapStream($s -> new RegistryFriendlyByteBuf($s.unwrap(), RegistryAccess.fromRegistryOfRegistries(BuiltInRegistries.REGISTRY)))")
                 .match(codec);
-        if (mapped.isPresent())
-            codec = source.declaration()
-                    .getFieldByName(mapped.get().name("raw"))
-                    .flatMap(f -> f.getVariable(0).getInitializer())
-                    .orElseThrow(() -> new Unsupported("Missing command raw codec"));
+        if (mapped.isPresent()) codec = source.initializer(mapped.get().name("raw"));
         var packet = PACKET_CODEC.require(codec, AstPattern.bindings(), "Unknown command packet composite layout");
         requireOwner(packet, "Packet", source, source.name());
-        var initializer = source.declaration()
-                .getFieldByName(packet.name("entryCodec"))
-                .orElseThrow(() -> new Unsupported("Missing command entry codec"))
-                .getVariable(0)
-                .getInitializer()
-                .orElseThrow(() -> new Unsupported("Uninitialized command entry codec"));
+        var initializer = source.initializer(packet.name("entryCodec"));
         var pair = ENTRY_CODEC.require(initializer, AstPattern.bindings(), "Unknown command entry codec");
         requireOwner(pair, "Packet", source, source.name());
-        var reader = method(source, pair.name("reader"), 1);
+        var reader = source.method(pair.name("reader"), 1);
         var header = NODE_READER.require(
                 reader.getBody().orElseThrow(),
                 parameters(reader, "input"),
                 "Unknown command node header or flag layout");
         var entry = capturedSource(header, "Entry", source);
         requireWireRecord(entry, List.of("stub", "flags", "redirect", "children"));
-        var writer = method(entry, "write", 1);
+        var writer = entry.method("write", 1);
         NODE_WRITER.require(
                 writer.getBody().orElseThrow(),
                 parameters(writer, "output"),
                 "Command node writer differs from its reader");
-        if (mapped.isPresent()) verifyRegistryStubs(source, header.name("readStub"));
-        else verifyStubs(source, header.name("readStub"));
+        if (mapped.isEmpty()) verifyStubs(source, header.name("readStub"));
         verifyValidation(source, entry);
-        return entry;
+        return new Layout(entry, header.name("readStub"), mapped.isPresent());
     }
 
-    private Lowered layout(SourceIndex.Source entry, Wire table) {
+    private Lowered legacyNodes(SourceIndex.Source entry, Wire table) {
         String name = table.shape().substring("dispatch:".length());
         Wire entries = new Wire(
                 "java.util.List<org.stackanvil.packetforge.commons.CommandNode>",
@@ -189,18 +169,18 @@ final class CommandPacketAnalyzer {
                 List.of("CommandTreeCodecs.validate(entries);"));
     }
 
-    private void verifyRegistryStubs(SourceIndex.Source source, String helper) {
-        var reader = method(source, helper, 2);
-        AstPattern.statement("""
+    // The branch flags define each stub's role. Follow the selected codecs instead of guessing class names.
+    private Lowered registryNodes(SourceIndex.Source entry, MethodDeclaration reader, SourceIndex.Source source) {
+        var stubs = AstPattern.statement("""
         {
             int $type = $flags & 3;
             if ($type == 2) {
                 StreamCodec<RegistryFriendlyByteBuf, ? extends ClientboundCommandsPacket.NodeStub> $codec = ($flags & 16) != 0
-                    ? ClientboundCommandsPacket.ArgumentNodeStubWithSuggestion.STREAM_CODEC
-                    : ClientboundCommandsPacket.ArgumentNodeStubWithoutSuggestion.STREAM_CODEC;
+                    ? $$suggested
+                    : $$plain;
                 return $codec.decode($input);
             } else {
-                return $type == 1 ? ClientboundCommandsPacket.LiteralNodeStub.STREAM_CODEC.decode($input) : null;
+                return $type == 1 ? $$literal.decode($input) : null;
             }
         }
         """)
@@ -208,51 +188,67 @@ final class CommandPacketAnalyzer {
                         reader.getBody().orElseThrow(),
                         parameters(reader, "input", "flags"),
                         "Unknown registry-backed command stub");
-        for (String name :
-                List.of("LiteralNodeStub", "ArgumentNodeStubWithoutSuggestion", "ArgumentNodeStubWithSuggestion")) {
-            var stub = analyzer.index.source(source.name() + "." + name);
-            var fields = new java.util.ArrayList<>(List.of("id"));
-            String type = "ClientboundCommandsPacket." + name;
-            String shape = "StreamCodec.composite(ByteBufCodecs.STRING_UTF8," + type + "::id,";
-            if (name.startsWith("Argument")) {
-                fields.add("argument");
-                shape += "SerializableArgumentTypes.STREAM_CODEC," + type + "::argument,";
-            }
-            if (name.endsWith("WithSuggestion")) {
-                fields.add("customSuggestion");
-                shape += "SerializableSuggestionTypes.STREAM_CODEC," + type + "::customSuggestion,";
-            }
-            requireWireRecord(stub, fields);
-            var init = stub.declaration()
-                    .getFieldByName("STREAM_CODEC")
-                    .flatMap(f -> f.getVariable(0).getInitializer())
-                    .orElseThrow(() -> new Unsupported("Missing stub codec"));
-            AstPattern.expression(shape + type + "::new)")
-                    .require(init, AstPattern.bindings(), "Unknown command stub fields");
-            var writer = method(stub, "write", 1);
-            AstPattern.statement("{ STREAM_CODEC.encode($output,this); }")
-                    .require(
-                            writer.getBody().orElseThrow(),
-                            parameters(writer, "output"),
-                            "Unexpected command stub writer");
-        }
+        stubFields(source, stubs.expression("literal"), List.of("id"));
+        var plain = stubFields(source, stubs.expression("plain"), List.of("id", "argument"));
+        var suggested =
+                stubFields(source, stubs.expression("suggested"), List.of("id", "argument", "customSuggestion"));
+        Wire arguments = plain.get(1).read(), suggestions = suggested.get(2).read();
+        if (!arguments.equals(suggested.get(1).read())) throw new Unsupported("Command argument codecs disagree");
+        requireRegistry(arguments, "COMMAND_ARGUMENT_TYPE");
+        requireRegistry(suggestions, "COMMAND_SUGGESTION_TYPE");
+        return nodes(
+                entry,
+                new Wire(
+                        "java.util.List<org.stackanvil.packetforge.commons.CommandNode<" + arguments.type() + ","
+                                + suggestions.type() + ">>",
+                        "WireCodecs.list(CommandTreeCodecs.node(" + arguments.codec() + "," + suggestions.codec()
+                                + "), Integer.MAX_VALUE)",
+                        "command-nodes<" + arguments.shape() + "," + suggestions.shape() + ">"));
+    }
+
+    private void requireRegistry(Wire wire, String registry) {
+        var table = wire.shape().startsWith("dispatch:")
+                ? analyzer.dispatches.get(wire.shape().substring("dispatch:".length()))
+                : null;
+        if (table == null || !table.registry().equals(registry))
+            throw new Unsupported("Expected command registry " + registry);
+    }
+
+    private List<Field> stubFields(SourceIndex.Source source, Expression codec, List<String> fields) {
+        if (!(codec instanceof FieldAccessExpr access)) throw new Unsupported("Expected a command stub codec field");
+        var stub =
+                analyzer.index.source(analyzer.index.resolve(access.getScope().toString(), source));
+        requireWireRecord(stub, fields);
+        var writer = stub.method("write", 1);
+        AstPattern.statement("$codec.encode($output,this);")
+                .require(
+                        writer.getBody().orElseThrow(),
+                        parameters(writer, "output").withName("codec", access.getNameAsString()),
+                        "Unexpected command stub writer");
+        var init = stub.initializer(access.getNameAsString());
+        if (!ModelExtractor.isStreamFactory(init, "composite"))
+            throw new Unsupported("Expected a composite command stub");
+        var layout = analyzer.composite((MethodCallExpr) init, stub);
+        if (!layout.getFirst().read().equals(Analyzer.string("32767")))
+            throw new Unsupported("Expected a string id in the command stub");
+        return layout;
     }
 
     private void verifyStubs(SourceIndex.Source source, String helper) {
-        var reader = method(source, helper, 2);
+        var reader = source.method(helper, 2);
         var stubs = STUB_READER.require(
                 reader.getBody().orElseThrow(),
                 parameters(reader, "input", "flags"),
                 "Unknown command argument payload or suggestion layout");
         var argument = capturedSource(stubs, "Argument", source);
         requireWireRecord(argument, List.of("id", "argumentType", "suggestionId"));
-        var writer = method(argument, "write", 1);
+        var writer = argument.method("write", 1);
         var written = ARGUMENT_WRITER.require(
                 writer.getBody().orElseThrow(), parameters(writer, "output"), "Unknown command argument writer");
         verifyArgumentSerializer(argument, written.name("serialize"));
         var literal = capturedSource(stubs, "Literal", source);
         requireWireRecord(literal, List.of("id"));
-        var literalWriter = method(literal, "write", 1);
+        var literalWriter = literal.method("write", 1);
         LITERAL_WRITER.require(
                 literalWriter.getBody().orElseThrow(),
                 parameters(literalWriter, "output"),
@@ -260,12 +256,12 @@ final class CommandPacketAnalyzer {
     }
 
     private void verifyArgumentSerializer(SourceIndex.Source source, String helper) {
-        var selector = method(source, helper, 2);
+        var selector = source.method(helper, 2);
         SELECT_SERIALIZER.require(
                 selector.getBody().orElseThrow(),
                 parameters(selector, "output", "value").withName("serialize", helper),
                 "Argument serializer selection transforms its type");
-        var network = method(source, helper, 3);
+        var network = source.method(helper, 3);
         WRITE_SERIALIZER.require(
                 network.getBody().orElseThrow(),
                 parameters(network, "output", "info", "value"),
@@ -294,19 +290,19 @@ final class CommandPacketAnalyzer {
                         .withName("root", constructor.getParameter(1).getNameAsString()),
                 "Command packet constructor has additional validation or transforms");
         String validation = construct.name("validate");
-        var passes = method(source, validation, 1);
+        var passes = source.method(validation, 1);
         var validators = VALIDATION_PASSES.require(
                 passes.getBody().orElseThrow(),
                 parameters(passes, "entries").withName("validate", validation),
                 "Unknown command graph validation passes");
         requireOwner(validators, "Entry", source, entry.name());
-        var build = method(entry, validators.name("build"), 1);
+        var build = entry.method(validators.name("build"), 1);
         REDIRECT_DEPENDENCIES.require(
                 build.getBody().orElseThrow(), parameters(build, "pending"), "Unknown command redirect dependencies");
-        var resolve = method(entry, validators.name("resolve"), 1);
+        var resolve = entry.method(validators.name("resolve"), 1);
         CHILD_DEPENDENCIES.require(
                 resolve.getBody().orElseThrow(), parameters(resolve, "pending"), "Unknown command child dependencies");
-        var graph = method(source, validation, 2);
+        var graph = source.method(validation, 2);
         GRAPH_ELIMINATION.require(
                 graph.getBody().orElseThrow(),
                 parameters(graph, "entries", "predicate"),
@@ -343,14 +339,5 @@ final class CommandPacketAnalyzer {
         if (!capturedSource(bindings, role, source).name().equals(expected)) {
             throw new Unsupported("Command " + role + " reference belongs to another type");
         }
-    }
-
-    private MethodDeclaration method(SourceIndex.Source source, String name, int parameters) {
-        var methods = source.declaration().getMethodsByName(name).stream()
-                .filter(method -> method.getParameters().size() == parameters
-                        && method.getBody().isPresent())
-                .toList();
-        if (methods.size() != 1) throw new Unsupported("Ambiguous command packet helper: " + name);
-        return methods.getFirst();
     }
 }

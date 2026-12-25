@@ -90,13 +90,8 @@ class CommandPacketAnalyzerTest {
         Files.writeString(file, body);
         var analyzer = new Analyzer(temporary);
         var source = analyzer.index.source("net.minecraft.fixture.TreePacket");
-        var codec = source.declaration()
-                .getFieldByName("STREAM_CODEC")
-                .orElseThrow()
-                .getVariable(0)
-                .getInitializer()
-                .orElseThrow();
-        return new CommandPacketAnalyzer(analyzer).inspect(codec, source);
+        var codec = source.initializer("STREAM_CODEC");
+        return new CommandPacketAnalyzer(analyzer).inspect(codec, source).entry();
     }
 
     @Test

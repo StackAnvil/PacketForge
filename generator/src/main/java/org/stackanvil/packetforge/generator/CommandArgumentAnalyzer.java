@@ -18,8 +18,8 @@ final class CommandArgumentAnalyzer {
 
     Wire table() {
         var source = analyzer.index.source("net.minecraft.commands.synchronization.ArgumentTypeInfos");
-        var bootstrap = method(source, "bootstrap", 1);
-        var register = method(source, "register", 4);
+        var bootstrap = source.method("bootstrap", 1);
+        var register = source.method("register", 4);
         String registry = register.getParameter(0).getNameAsString(),
                 id = register.getParameter(1).getNameAsString(),
                 type = register.getParameter(2).getNameAsString(),
@@ -32,12 +32,7 @@ final class CommandArgumentAnalyzer {
                         .equals("return Registry.register(" + registry + ", " + id + ", " + info + ");"))
             throw new Unsupported("Command registry helper has unknown registration operations");
         var builtIns = analyzer.index.source("net.minecraft.core.registries.BuiltInRegistries");
-        var initializer = builtIns.declaration()
-                .getFieldByName("COMMAND_ARGUMENT_TYPE")
-                .orElseThrow()
-                .getVariable(0)
-                .getInitializer()
-                .orElseThrow();
+        var initializer = builtIns.initializer("COMMAND_ARGUMENT_TYPE");
         if (initializer.findAll(MethodReferenceExpr.class).stream()
                 .noneMatch(r -> r.getIdentifier().equals("bootstrap")
                         && analyzer.index
@@ -119,8 +114,8 @@ final class CommandArgumentAnalyzer {
                         .resolve(factory.getScope().get().toString(), source)
                         .equals("net.minecraft.commands.synchronization.SingletonArgumentInfo")) {
             var singleton = analyzer.index.source("net.minecraft.commands.synchronization.SingletonArgumentInfo");
-            var reader = method(singleton, "deserializeFromNetwork", 1);
-            var writer = method(singleton, "serializeToNetwork", 2);
+            var reader = singleton.method("deserializeFromNetwork", 1);
+            var writer = singleton.method("serializeToNetwork", 2);
             if (!reader.getBody().orElseThrow().toString().equals("{\n    return this.template;\n}")
                     || !writer.getBody().orElseThrow().isEmpty())
                 throw new Unsupported("Singleton command argument has network data");
@@ -131,8 +126,8 @@ final class CommandArgumentAnalyzer {
             owner = analyzer.index.resolve(created.getType().getNameWithScope(), source);
         else throw new Unsupported("Command argument serializer is not a static singleton or constructor");
         var serializer = analyzer.index.source(owner);
-        var reader = method(serializer, "deserializeFromNetwork", 1);
-        var writer = method(serializer, "serializeToNetwork", 2);
+        var reader = serializer.method("deserializeFromNetwork", 1);
+        var writer = serializer.method("serializeToNetwork", 2);
         String template =
                 analyzer.index.resolve(reader.getType().asClassOrInterfaceType().getNameWithScope(), serializer);
         var templateSource = analyzer.index.source(template);
@@ -162,14 +157,5 @@ final class CommandArgumentAnalyzer {
             analyzer.models.put(key, model);
         }
         return modelWire(model);
-    }
-
-    private MethodDeclaration method(SourceIndex.Source source, String name, int parameters) {
-        var methods = source.declaration().getMethodsByName(name).stream()
-                .filter(m ->
-                        m.getParameters().size() == parameters && m.getBody().isPresent())
-                .toList();
-        if (methods.size() != 1) throw new Unsupported("Ambiguous command serializer method: " + name);
-        return methods.getFirst();
     }
 }
