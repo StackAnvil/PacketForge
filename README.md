@@ -216,7 +216,15 @@ Player-info updates expose a set of generated `Action` enum values and a list of
 
 Command trees expose `CommandNode<SerializableArgumentTypesPayload, SerializableSuggestionTypesPayload>` values. Each node carries flags, child IDs, an optional redirect, and an optional literal or argument stub. Argument and suggestion types use separate registries. The decoder rejects unknown IDs. Numeric arguments store optional minimum and maximum values in `NumericBounds`. The packet constructor checks child and redirect cycles separately. As in vanilla, these checks ignore references outside the node set.
 
+### Matching a codec
+
+Use `AstPattern` to describe the Java code that reads or writes a value. For example, `return $$codec.decode($input);` matches one return statement. Bind `$input` to the method parameter. The matcher captures the receiver as `$$codec`, which can be a field or a call such as `select(context)`. Resolve that expression before accepting the match. Repeated names and captures must agree.
+
+Use `CodecMethods.of` to find the reader and writer of an anonymous codec in either declaration order. Use `matchLambda` to bind lambda parameters by position. Check both directions and add a negative test that changes the wire layout, such as an extra read or a swapped argument.
+
 ## Generator CLI
+
+Set `minecraftVersion` in `gradle.properties` to change the default for the build, tests, and packaged generator. Use `-PminecraftVersion=<id>` for one Gradle build or `--version <id>` for one generator run.
 
 The generator can reuse existing decompiled sources. Relative paths resolve from the repository root with the Gradle `run` task. External source mode records an unknown protocol version because it lacks verified jar metadata. The supplied source tree must include the required Brigadier declarations as well as Minecraft sources.
 
