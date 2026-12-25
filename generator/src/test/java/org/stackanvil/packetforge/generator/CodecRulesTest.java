@@ -1,0 +1,81 @@
+package org.stackanvil.packetforge.generator;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.stackanvil.packetforge.generator.SourceIndex.Unsupported;
+
+import com.github.javaparser.StaticJavaParser;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Optional;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+class CodecRulesTest {
+    @TempDir
+    Path temporary;
+
+    private record Fixture(Analyzer analyzer, SourceIndex.Source source) {}
+
+    private Fixture fixture() throws Exception {
+        Path file = temporary.resolve("fixture/Constants.java");
+        Files.createDirectories(file.getParent());
+        Files.writeString(file, """
+                package fixture;
+                class Constants {
+                    static final int LIMIT = 12;
+                }
+                """);
+        var analyzer = new Analyzer(temporary);
+        return new Fixture(analyzer, analyzer.index.source("fixture.Constants"));
+    }
+
+    private Optional<Analyzer.Wire> match(Fixture fixture, String expression) {
+        return CodecRules.match(
+                StaticJavaParser.parseExpression(expression).asMethodCallExpr(), fixture.analyzer(), fixture.source());
+    }
+
+    @Test
+    void ignoresTypeWitnessesAndResolvesOperandsInSourceScope() throws Exception {
+        var fixture = fixture();
+        var plain = match(fixture, "ByteBufCodecs.stringUtf8(LIMIT)").orElseThrow();
+        var witnessed =
+                match(fixture, "ByteBufCodecs.<String>stringUtf8(LIMIT)").orElseThrow();
+        assertEquals(plain, witnessed);
+        assertEquals("UTF8", witnessed.shape());
+        assertTrue(witnessed.codec().contains("12"));
+    }
+
+    @Test
+    void matchesNestedFactoriesAndCollectionsByWholeCall() throws Exception {
+        var fixture = fixture();
+        var optional = match(fixture, "ByteBufCodecs.optional(ByteBufCodecs.stringUtf8(LIMIT))")
+                .orElseThrow();
+        assertEquals("optional<UTF8>", optional.shape());
+        var list = match(fixture, "ByteBufCodecs.stringUtf8(LIMIT).apply(ByteBufCodecs.list())")
+                .orElseThrow();
+        assertEquals("list<UTF8>", list.shape());
+        var bounded = match(fixture, "ByteBufCodecs.stringUtf8(LIMIT).apply(ByteBufCodecs.list(4))")
+                .orElseThrow();
+        assertEquals("list<UTF8>", bounded.shape());
+        assertTrue(bounded.codec().contains("4"));
+    }
+
+    @Test
+    void rejectsWholeCallMismatchesWithoutEvaluatingOperands() throws Exception {
+        var fixture = fixture();
+        assertTrue(match(fixture, "ByteBufCodecs.stringUtf8()").isEmpty());
+        assertTrue(match(fixture, "ByteBufCodecs.stringUtf8(UNKNOWN, 1)").isEmpty());
+        assertTrue(match(fixture, "ByteBufCodecs.other(UNKNOWN)").isEmpty());
+    }
+
+    @Test
+    void propagatesFailedOperandsInsteadOfFallingThrough() throws Exception {
+        var fixture = fixture();
+        assertThrows(Unsupported.class, () -> match(fixture, "ByteBufCodecs.stringUtf8(UNKNOWN)"));
+        assertThrows(
+                Unsupported.class,
+                () -> match(
+                        fixture,
+                        "ByteBufCodecs.map(ByteBufCodecs.stringUtf8(LIMIT), ByteBufCodecs.stringUtf8(LIMIT), UNKNOWN, 4)"));
+    }
+}

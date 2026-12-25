@@ -659,8 +659,8 @@ final class Analyzer {
                     .toList();
             List<String> names = new ArrayList<>();
             for (var constant : entries.getEntries()) {
-                Expression name =
-                        enumConstructorField(constructors, constant.getArguments(), nameField, new HashSet<>());
+                Expression name = new EnumCodecAnalyzer(this)
+                        .constructorField(constructors, constant.getArguments(), nameField, new HashSet<>());
                 if (!(name instanceof StringLiteralExpr)) throw new Unsupported("Enum name is not a literal");
                 names.add(name.toString());
             }
@@ -693,7 +693,7 @@ final class Analyzer {
                 && call.getArguments().size() == 1
                 && call.getArgument(0) instanceof MethodCallExpr nested
                 && nested.getScope().map(Object::toString).orElse("").equals(buffer)) {
-            return enumSwitch(call, read(call.getArgument(0), buffer, source), source);
+            return new EnumCodecAnalyzer(this).switchCodec(call, read(call.getArgument(0), buffer, source), source);
         }
         if (!call.getScope().get().toString().equals(buffer)
                 || !call.getNameAsString().startsWith("read"))
@@ -728,11 +728,12 @@ final class Analyzer {
             var initializer = target.initializer(lookup.getNameAsString());
             if (!(initializer instanceof MethodCallExpr factory)
                     || factory.getArguments().isEmpty()) throw new Unsupported("Unknown enum ID factory");
-            return enumIdMapper(
-                    new MethodCallExpr(new NameExpr("ByteBufCodecs"), "idMapper")
-                            .addArgument(new NameExpr(lookup.getNameAsString()))
-                            .addArgument(factory.getArgument(0).clone()),
-                    target);
+            return new EnumCodecAnalyzer(this)
+                    .idMapper(
+                            new MethodCallExpr(new NameExpr("ByteBufCodecs"), "idMapper")
+                                    .addArgument(new NameExpr(lookup.getNameAsString()))
+                                    .addArgument(factory.getArgument(0).clone()),
+                            target);
         }
         if (operation.equals("Enum")
                 && call.getArguments().size() == 1
@@ -770,11 +771,12 @@ final class Analyzer {
                     .filter(v -> v.getTypeAsString().startsWith("IntFunction<"))
                     .toList();
             if (lookup.size() != 1) throw new Unsupported("Ambiguous enum ID lookup");
-            return enumIdMapper(
-                    new MethodCallExpr(new NameExpr("ByteBufCodecs"), "idMapper")
-                            .addArgument(new NameExpr(lookup.getFirst().getNameAsString()))
-                            .addArgument(call.getArgument(0).clone()),
-                    target);
+            return new EnumCodecAnalyzer(this)
+                    .idMapper(
+                            new MethodCallExpr(new NameExpr("ByteBufCodecs"), "idMapper")
+                                    .addArgument(new NameExpr(lookup.getFirst().getNameAsString()))
+                                    .addArgument(call.getArgument(0).clone()),
+                            target);
         }
         if (call.getScope().isEmpty()) throw new Unsupported("Unscoped write");
         if (call.getNameAsString().equals("write")
@@ -857,277 +859,6 @@ final class Analyzer {
                 "org.stackanvil.packetforge.commons.Either<" + boxed(left.type()) + ", " + boxed(right.type()) + ">",
                 "WireCodecs.either(" + left.codec() + ", " + right.codec() + ")",
                 "either<" + left.shape() + "," + right.shape() + ">");
-    }
-
-    private Wire enumIdMapper(MethodCallExpr call, SourceIndex.Source source) {
-        String idField = enumIdField(call.getArgument(1), source);
-        Expression lookup = call.getArgument(0);
-        if (lookup instanceof MethodReferenceExpr reference
-                && index.resolve(reference.getScope().toString(), source).equals(source.name())) {
-            var methods = source.declaration().getMethodsByName(reference.getIdentifier());
-            if (methods.size() == 1
-                    && methods.getFirst().getParameters().size() == 1
-                    && methods.getFirst().getBody().isPresent()) {
-                var body = methods.getFirst().getBody().get();
-                if (body.getStatements().size() == 1
-                        && body.getStatement(0) instanceof ReturnStmt returned
-                        && returned.getExpression().orElse(null) instanceof MethodCallExpr delegated
-                        && delegated.getNameAsString().equals("apply")
-                        && delegated.getArguments().size() == 1
-                        && delegated
-                                .getArgument(0)
-                                .toString()
-                                .equals(methods.getFirst().getParameter(0).getNameAsString()))
-                    lookup = delegated.getScope().orElseThrow();
-            }
-        }
-        if (!(lookup instanceof NameExpr byId)) throw new Unsupported("Enum ID lookup is not a local constant");
-        Expression initializer = source.initializer(byId.getNameAsString());
-        if (!(initializer instanceof MethodCallExpr continuous)
-                || !continuous.getScope().map(Object::toString).orElse("").equals("ByIdMap")
-                || !Set.of("continuous", "sparse").contains(continuous.getNameAsString())
-                || continuous.getArguments().size() != 3
-                || !enumIdField(continuous.getArgument(0), source).equals(idField)
-                || !isEnumValues(continuous.getArgument(1), source))
-            throw new Unsupported("Enum ID lookup is not a matching continuous map");
-        return mappedEnum(source, idField, continuous.getNameAsString().equals("sparse"), continuous.getArgument(2));
-    }
-
-    private Wire mappedEnum(SourceIndex.Source source, String idField, boolean sparse, Expression fallback) {
-        String policy = fallback.toString();
-        String defaultConstant = sparse ? enumConstant(fallback, source) : "";
-        if (!sparse
-                && !Set.of(
-                                "ByIdMap.OutOfBoundsStrategy.ZERO",
-                                "ByIdMap.OutOfBoundsStrategy.WRAP",
-                                "ByIdMap.OutOfBoundsStrategy.CLAMP")
-                        .contains(policy)) throw new Unsupported("Unknown enum ID fallback");
-        var constructors = source.declaration().getMembers().stream()
-                .filter(m -> m instanceof ConstructorDeclaration)
-                .map(m -> (ConstructorDeclaration) m)
-                .toList();
-        if (idField.equals("$ordinal")) {
-            Model enumeration = model(source.name());
-            return new Wire(
-                    enumeration.generatedName(),
-                    "WireCodecs.enumIds("
-                            + enumeration.generatedName()
-                            + ".values(), new int[]{"
-                            + String.join(
-                                    ", ",
-                                    java.util.stream.IntStream.range(
-                                                    0, enumeration.constants().size())
-                                            .mapToObj(Integer::toString)
-                                            .toList())
-                            + "}, WireCodecs.VAR_INT, WireCodecs.EnumFallback."
-                            + policy.substring(policy.lastIndexOf('.') + 1)
-                            + ")",
-                    "enum:" + source.name());
-        }
-        List<String> ids = new ArrayList<>();
-        for (var constant : ((EnumDeclaration) source.declaration()).getEntries())
-            ids.add(integer(
-                    enumConstructorField(constructors, constant.getArguments(), idField, new HashSet<>()), source));
-        if (!sparse
-                && !ids.stream()
-                        .map(Integer::parseInt)
-                        .sorted()
-                        .toList()
-                        .equals(java.util.stream.IntStream.range(0, ids.size())
-                                .boxed()
-                                .toList())) throw new Unsupported("Enum IDs are not continuous");
-        Model enumeration = model(source.name());
-        return new Wire(
-                enumeration.generatedName(),
-                "WireCodecs."
-                        + (sparse ? "enumIdsOrDefault" : "enumIds")
-                        + "("
-                        + enumeration.generatedName()
-                        + ".values(), new int[]{"
-                        + String.join(", ", ids)
-                        + "}, WireCodecs.VAR_INT, "
-                        + (sparse
-                                ? enumeration.generatedName() + "." + defaultConstant
-                                : "WireCodecs.EnumFallback." + policy.substring(policy.lastIndexOf('.') + 1))
-                        + ")",
-                "enum:" + source.name());
-    }
-
-    private boolean isEnumValues(Expression expression, SourceIndex.Source source) {
-        if (expression.toString().equals("values()")) return true;
-        if (expression instanceof MethodCallExpr array
-                && array.getNameAsString().equals("toArray")
-                && array.getScope().orElse(null) instanceof NameExpr list) {
-            var initializer = source.findInitializer(list.getNameAsString()).orElse(null);
-            return initializer instanceof MethodCallExpr call
-                    && call.getScope().map(Object::toString).orElse("").equals("List")
-                    && call.getNameAsString().equals("of")
-                    && call.getArguments().size() == 1
-                    && call.getArgument(0).toString().equals("values()");
-        }
-        return false;
-    }
-
-    private String enumConstant(Expression expression, SourceIndex.Source source) {
-        String name = expression.toString();
-        if (source.declaration() instanceof EnumDeclaration e
-                && e.getEntries().stream().anyMatch(c -> c.getNameAsString().equals(name))) return name;
-        if (expression instanceof NameExpr) return enumConstant(source.initializer(name), source);
-        throw new Unsupported("Enum default is not a constant: " + expression);
-    }
-
-    private Expression substitute(Expression expression, Map<String, Expression> variables) {
-        if (expression instanceof NameExpr n && variables.containsKey(n.getNameAsString()))
-            return variables.get(n.getNameAsString()).clone();
-        Expression result = expression.clone();
-        for (var name : result.findAll(NameExpr.class))
-            if (variables.containsKey(name.getNameAsString()))
-                name.replace(variables.get(name.getNameAsString()).clone());
-        return result;
-    }
-
-    private Expression enumConstructorField(
-            List<ConstructorDeclaration> constructors,
-            List<Expression> args,
-            String field,
-            Set<ConstructorDeclaration> visited) {
-        List<Expression> values = new ArrayList<>();
-        for (var constructor : constructors) {
-            if (constructor.getParameters().size() != args.size() || visited.contains(constructor)) continue;
-            Set<ConstructorDeclaration> next = new HashSet<>(visited);
-            next.add(constructor);
-            Map<String, Expression> parameters = new HashMap<>();
-            for (int i = 0; i < args.size(); i++)
-                parameters.put(constructor.getParameter(i).getNameAsString(), args.get(i));
-            for (var statement : constructor.getBody().getStatements()) {
-                if (statement instanceof ExplicitConstructorInvocationStmt delegation && delegation.isThis())
-                    values.add(enumConstructorField(
-                            constructors,
-                            delegation.getArguments().stream()
-                                    .map(e -> substitute(e, parameters))
-                                    .toList(),
-                            field,
-                            next));
-                if (statement instanceof ExpressionStmt expression
-                        && expression.getExpression() instanceof AssignExpr assignment
-                        && assignment.getTarget().toString().equals("this." + field)
-                        && assignment.getOperator() == AssignExpr.Operator.ASSIGN)
-                    values.add(substitute(assignment.getValue(), parameters));
-            }
-        }
-        if (values.isEmpty() || values.stream().map(Object::toString).distinct().count() != 1)
-            throw new Unsupported("Ambiguous enum constructor ID: " + field);
-        return values.getFirst();
-    }
-
-    private String enumIdField(Expression expression, SourceIndex.Source source) {
-        if (expression instanceof MethodReferenceExpr reference
-                && reference.getScope().toString().equals("Enum")
-                && reference.getIdentifier().equals("ordinal")) return "$ordinal";
-        Expression value;
-        String receiver;
-        if (expression instanceof LambdaExpr lambda
-                && lambda.getParameters().size() == 1
-                && lambda.getBody() instanceof ExpressionStmt body) {
-            value = body.getExpression();
-            receiver = lambda.getParameter(0).getNameAsString();
-        } else if (expression instanceof MethodReferenceExpr reference
-                && index.resolve(reference.getScope().toString(), source).equals(source.name())) {
-            var methods = source.declaration().getMethodsByName(reference.getIdentifier());
-            if (methods.size() != 1 || !methods.getFirst().getParameters().isEmpty())
-                throw new Unsupported("Ambiguous enum ID accessor");
-            var body = methods.getFirst().getBody().orElseThrow();
-            if (body.getStatements().size() != 1 || !(body.getStatement(0) instanceof ReturnStmt returned))
-                throw new Unsupported("Enum ID accessor is not a direct field");
-            value = returned.getExpression().orElseThrow();
-            receiver = "this";
-        } else throw new Unsupported("Unknown enum ID accessor");
-        if (!(value instanceof FieldAccessExpr field)
-                || !field.getScope().toString().equals(receiver))
-            throw new Unsupported("Enum ID accessor transforms its field");
-        var declaration =
-                source.declaration().getFieldByName(field.getNameAsString()).orElseThrow();
-        if (!declaration.isFinal()
-                || !declaration.getVariable(0).getTypeAsString().equals("int"))
-            throw new Unsupported("Enum ID is not a final integer");
-        return field.getNameAsString();
-    }
-
-    private Wire enumSwitch(MethodCallExpr call, Wire inner, SourceIndex.Source context) {
-        var source = index.source(index.resolve(call.getScope().orElseThrow().toString(), context));
-        if (!(source.declaration() instanceof EnumDeclaration))
-            throw new Unsupported("Read helper is not an enum mapping");
-        var readers = source.declaration().getMethodsByName(call.getNameAsString());
-        if (readers.size() != 1 || readers.getFirst().getParameters().size() != 1)
-            throw new Unsupported("Ambiguous enum ID reader");
-        var reader = readers.getFirst();
-        SwitchExpr readSwitch = returnedSwitch(reader);
-        if (!readSwitch.getSelector().toString().equals(reader.getParameter(0).getNameAsString()))
-            throw new Unsupported("Enum reader switches on another value");
-        Map<String, String> ids = new HashMap<>();
-        boolean rejectsUnknown = false;
-        for (SwitchEntry entry : readSwitch.getEntries()) {
-            if (entry.getLabels().isEmpty()) {
-                rejectsUnknown = entry.getStatements().size() == 1 && entry.getStatement(0) instanceof ThrowStmt;
-                continue;
-            }
-            if (entry.getLabels().size() != 1
-                    || entry.getStatements().size() != 1
-                    || !(entry.getStatement(0) instanceof ExpressionStmt value)
-                    || !(value.getExpression() instanceof NameExpr name))
-                throw new Unsupported("Complex enum ID reader");
-            if (ids.put(name.getNameAsString(), integer(entry.getLabels().get(0), source)) != null)
-                throw new Unsupported("Enum has duplicate wire IDs");
-        }
-        Model enumeration = model(source.name());
-        if (!rejectsUnknown
-                || !ids.keySet().equals(new HashSet<>(enumeration.constants()))
-                || new HashSet<>(ids.values()).size() != ids.size())
-            throw new Unsupported("Enum reader is not a one-to-one mapping");
-        for (var method : source.declaration().getMethods()) {
-            if (!method.getParameters().isEmpty() || !method.getTypeAsString().equals("int")) continue;
-            SwitchExpr writeSwitch;
-            try {
-                writeSwitch = returnedSwitch(method);
-            } catch (Unsupported e) {
-                continue;
-            }
-            if (!(writeSwitch.getSelector() instanceof ThisExpr)) continue;
-            Map<String, String> encoded = new HashMap<>();
-            for (SwitchEntry entry : writeSwitch.getEntries()) {
-                if (entry.getLabels().size() != 1
-                        || entry.getStatements().size() != 1
-                        || !(entry.getLabels().get(0) instanceof NameExpr label)
-                        || !(entry.getStatement(0) instanceof ExpressionStmt value))
-                    throw new Unsupported("Complex enum ID writer");
-                encoded.put(label.getNameAsString(), integer(value.getExpression(), source));
-            }
-            if (encoded.equals(ids))
-                return new Wire(
-                        enumeration.generatedName(),
-                        "WireCodecs.enumIds("
-                                + enumeration.generatedName()
-                                + ".values(), new int[]{"
-                                + String.join(
-                                        ", ",
-                                        enumeration.constants().stream()
-                                                .map(ids::get)
-                                                .toList())
-                                + "}, "
-                                + inner.codec()
-                                + ")",
-                        "enumSwitch:" + source.name() + ":" + method.getNameAsString() + ":" + inner.shape());
-        }
-        throw new Unsupported("Cannot prove matching enum ID writer");
-    }
-
-    private static SwitchExpr returnedSwitch(MethodDeclaration method) {
-        var body = method.getBody().orElseThrow(() -> new Unsupported("Method has no body"));
-        if (body.getStatements().size() != 1
-                || !(body.getStatement(0) instanceof ReturnStmt returned)
-                || !(returned.getExpression().orElse(null) instanceof SwitchExpr expression))
-            throw new Unsupported("Method is not a direct switch expression");
-        return expression;
     }
 
     static final Wire VECTOR = new Wire("org.stackanvil.packetforge.commons.Vector3", "VectorCodecs.DOUBLE", "VECTOR3");
@@ -1326,8 +1057,11 @@ final class Analyzer {
                 && call.getArgument(0) instanceof MethodReferenceExpr writer
                 && call.getArgument(1) instanceof MethodReferenceExpr reader
                 && writer.getScope().equals(reader.getScope())) {
-            Wire result = enumSwitch(
-                    new MethodCallExpr(reader.getScope().clone(), reader.getIdentifier()), scalar("VarInt"), source);
+            Wire result = new EnumCodecAnalyzer(this)
+                    .switchCodec(
+                            new MethodCallExpr(reader.getScope().clone(), reader.getIdentifier()),
+                            scalar("VarInt"),
+                            source);
             if (!result.shape()
                     .endsWith(":" + writer.getIdentifier() + ":"
                             + scalar("VarInt").shape())) throw new Unsupported("Mismatched enum writer");
@@ -1381,7 +1115,7 @@ final class Analyzer {
         Wire reference =
                 new Wire(generated, "WireCodecs.lazy(() -> " + generated + ".CODEC)", "model:" + source.name());
         return codec(
-                substitute(
+                ObjectProjection.substitute(
                         statement.getExpression(), Map.of(lambda.getParameter(0).getNameAsString(), bind(reference))),
                 source);
     }
@@ -1389,12 +1123,14 @@ final class Analyzer {
     private Wire bufferFactory(String method, MethodCallExpr call, SourceIndex.Source source) {
         int arity = call.getArguments().size();
         return switch (method) {
-            case "enumCodec", "sparseEnumCodec" -> enumFactory(method, call, source);
+            case "enumCodec", "sparseEnumCodec" -> new EnumCodecAnalyzer(this).factory(method, call, source);
             case "idMapper" ->
                 switch (arity) {
                     case 1 -> scalar("VarInt");
                     case 2 ->
-                        source.declaration() instanceof EnumDeclaration ? enumIdMapper(call, source) : scalar("VarInt");
+                        source.declaration() instanceof EnumDeclaration
+                                ? new EnumCodecAnalyzer(this).idMapper(call, source)
+                                : scalar("VarInt");
                     default -> null;
                 };
             case "fromCodec", "fromCodecTrusted", "fromCodecWithRegistries", "fromCodecWithRegistriesTrusted" ->
@@ -1409,23 +1145,6 @@ final class Analyzer {
                         "org.stackanvil.packetforge.commons.NbtTag",
                         trusted ? "NbtCodecs.TRUSTED_TAG" : "NbtCodecs.TAG",
                         "NBT:" + source.name() + "#" + value));
-    }
-
-    private Wire enumFactory(String method, MethodCallExpr call, SourceIndex.Source source) {
-        if ((call.getArguments().size() == 3
-                        || method.equals("enumCodec") && call.getArguments().size() == 2)
-                && call.getArgument(0) instanceof ClassExpr type) {
-            var target = index.source(index.resolve(type.getType().asString(), source));
-            if (!(target.declaration() instanceof EnumDeclaration)) throw new Unsupported("Expected enum class");
-            return mappedEnum(
-                    target,
-                    enumIdField(call.getArgument(1), target),
-                    method.equals("sparseEnumCodec"),
-                    call.getArguments().size() == 3
-                            ? call.getArgument(2)
-                            : new FieldAccessExpr(new NameExpr("ByIdMap.OutOfBoundsStrategy"), "ZERO"));
-        }
-        throw new Unsupported("Unknown enum factory: " + shortText(call));
     }
 
     private Wire mappedCodec(MethodCallExpr call, SourceIndex.Source source) {
@@ -1671,8 +1390,12 @@ final class Analyzer {
                             .map(m -> (ConstructorDeclaration) m)
                             .toList();
                     return integer(
-                            enumConstructorField(
-                                    constructors, entry.getArguments(), access.getNameAsString(), new HashSet<>()),
+                            new EnumCodecAnalyzer(this)
+                                    .constructorField(
+                                            constructors,
+                                            entry.getArguments(),
+                                            access.getNameAsString(),
+                                            new HashSet<>()),
                             owner);
                 }
             }

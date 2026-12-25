@@ -10,6 +10,10 @@ import java.util.*;
 
 /** Lowers optional records whose first unsigned byte doubles as an absence marker. */
 final class SentinelOptionalAnalyzer {
+    private record ReaderShape(List<VariableDeclarator> decoded, Map<String, String> fieldNames) {}
+
+    private record WriterShape(String output, String alias, BlockStmt encoded) {}
+
     private final Analyzer analyzer;
 
     SentinelOptionalAnalyzer(Analyzer analyzer) {
@@ -35,6 +39,29 @@ final class SentinelOptionalAnalyzer {
         String input = reader.getParameter(0).getNameAsString(),
                 output = writer.getParameter(0).getNameAsString(),
                 optional = writer.getParameter(1).getNameAsString();
+        var read = readPayload(reader, record, input, source);
+        var write = writePayload(writer, optional, output, read.decoded().size());
+        var fields = fields(read, write, record, input, source);
+        String key = source.name() + "#sentinel";
+        String generated = analyzer.index.generated(source.name()) + "_Payload";
+        Model model = new Model(
+                key,
+                generated,
+                List.copyOf(fields),
+                List.of(),
+                false,
+                List.of(),
+                null,
+                "optional unsigned-byte sentinel");
+        analyzer.models.put(key, model);
+        return new Wire(
+                "java.util.Optional<" + generated + ">",
+                "WireCodecs.sentinelOptional(" + generated + ".CODEC, WireCodecs.UNSIGNED_BYTE, 0)",
+                "optional<model:" + key + ">");
+    }
+
+    private ReaderShape readPayload(
+            MethodDeclaration reader, RecordDeclaration record, String input, SourceIndex.Source source) {
         var body = reader.getBody().get();
         if (body.getStatements().size() != 2
                 || !(body.getStatement(0) instanceof ExpressionStmt first)
@@ -72,28 +99,30 @@ final class SentinelOptionalAnalyzer {
                 throw new Unsupported("Optional-record reader transforms a wire field");
             decoded.add(declaration.getVariable(0));
         }
-        Map<String, String> fieldByVariable = new HashMap<>();
+        Map<String, String> fieldNames = new HashMap<>();
         for (int i = 0; i < created.getArguments().size(); i++) {
             if (!(created.getArgument(i) instanceof NameExpr name)
-                    || fieldByVariable.put(
+                    || fieldNames.put(
                                     name.getNameAsString(),
                                     record.getParameter(i).getNameAsString())
                             != null)
                 throw new Unsupported("Optional-record constructor transforms or repeats a wire field");
         }
-        var writeBody = writer.getBody().get();
-        if (writeBody.getStatements().size() != 1
-                || !(writeBody.getStatement(0) instanceof IfStmt writeBranch)
-                || !writeBranch.getCondition().toString().equals(optional + ".isPresent()")
-                || !writeBranch.getThenStmt().isBlockStmt()
-                || writeBranch.getElseStmt().isEmpty())
-            throw new Unsupported("Optional-record writer has extra operations");
-        Statement absent = writeBranch.getElseStmt().get();
-        if (absent instanceof BlockStmt block && block.getStatements().size() == 1) absent = block.getStatement(0);
+        return new ReaderShape(List.copyOf(decoded), Map.copyOf(fieldNames));
+    }
+
+    private WriterShape writePayload(MethodDeclaration writer, String optional, String output, int decodedCount) {
+        var body = writer.getBody().get();
+        if (body.getStatements().size() != 1
+                || !(body.getStatement(0) instanceof IfStmt branch)
+                || !branch.getCondition().toString().equals(optional + ".isPresent()")
+                || !branch.getThenStmt().isBlockStmt()
+                || branch.getElseStmt().isEmpty()) throw new Unsupported("Optional-record writer has extra operations");
+        Statement absent = one(branch.getElseStmt().get());
         if (!absent.toString().equals(output + ".writeByte(0);"))
             throw new Unsupported("Optional-record writer uses a different sentinel");
-        var encoded = writeBranch.getThenStmt().asBlockStmt();
-        if (encoded.getStatements().size() != decoded.size() + 1
+        var encoded = branch.getThenStmt().asBlockStmt();
+        if (encoded.getStatements().size() != decodedCount + 1
                 || !(encoded.getStatement(0) instanceof ExpressionStmt aliasStatement)
                 || !(aliasStatement.getExpression() instanceof VariableDeclarationExpr aliases)
                 || aliases.getVariables().size() != 1
@@ -103,49 +132,42 @@ final class SentinelOptionalAnalyzer {
                         .orElse("")
                         .equals(optional + ".get()"))
             throw new Unsupported("Optional-record writer changes its payload");
-        String alias = aliases.getVariable(0).getNameAsString();
+        return new WriterShape(output, aliases.getVariable(0).getNameAsString(), encoded);
+    }
+
+    private List<Field> fields(
+            ReaderShape read, WriterShape write, RecordDeclaration record, String input, SourceIndex.Source source) {
         List<Field> fields = new ArrayList<>();
-        for (int i = 0; i < decoded.size(); i++) {
-            var variable = decoded.get(i);
-            String fieldName = fieldByVariable.get(variable.getNameAsString());
+        for (int i = 0; i < read.decoded().size(); i++) {
+            var variable = read.decoded().get(i);
+            String fieldName = read.fieldNames().get(variable.getNameAsString());
             if (fieldName == null) throw new Unsupported("Optional-record reader discards a wire field");
-            Expression read = staticBuffer(variable.getInitializer().orElseThrow(), input, false);
-            Wire readWire = analyzer.read(read, input, source);
-            if (!(encoded.getStatement(i + 1) instanceof ExpressionStmt expression)
-                    || !(expression.getExpression() instanceof MethodCallExpr write))
+            Expression expression = staticBuffer(variable.getInitializer().orElseThrow(), input, false);
+            Wire readWire = analyzer.read(expression, input, source);
+            if (!(write.encoded().getStatement(i + 1) instanceof ExpressionStmt statement)
+                    || !(statement.getExpression() instanceof MethodCallExpr operation))
                 throw new Unsupported("Optional-record writer transforms a wire field");
-            write = (MethodCallExpr) staticBuffer(write, output, true);
-            for (var field : write.findAll(FieldAccessExpr.class))
-                if (field.getScope().toString().equals(alias)) field.setScope(new ThisExpr());
-            Wire writeWire = analyzer.write(write, output, fieldName, readWire, source);
+            operation = (MethodCallExpr) staticBuffer(operation, write.output(), true);
+            for (var field : operation.findAll(FieldAccessExpr.class))
+                if (field.getScope().toString().equals(write.alias())) field.setScope(new ThisExpr());
+            Wire writeWire = analyzer.write(operation, write.output(), fieldName, readWire, source);
             if (!readWire.type().equals(writeWire.type()) || !readWire.shape().equals(writeWire.shape()))
                 throw new Unsupported("Optional-record reader and writer wire types differ");
             fields.add(new Field(fieldName, Analyzer.declaredType(fieldName, source), readWire, writeWire));
         }
         if (fields.size() != record.getParameters().size())
             throw new Unsupported("Optional-record layout omits fields");
-        String key = source.name() + "#sentinel";
-        String generated = analyzer.index.generated(source.name()) + "_Payload";
-        Model model = new Model(
-                key,
-                generated,
-                List.copyOf(fields),
-                List.of(),
-                false,
-                List.of(),
-                null,
-                "optional unsigned-byte sentinel");
-        analyzer.models.put(key, model);
-        return new Wire(
-                "java.util.Optional<" + generated + ">",
-                "WireCodecs.sentinelOptional(" + generated + ".CODEC, WireCodecs.UNSIGNED_BYTE, 0)",
-                "optional<model:" + key + ">");
+        return fields;
     }
 
     private boolean returnsEmpty(Statement statement) {
-        if (statement instanceof BlockStmt block && block.getStatements().size() == 1)
-            statement = block.getStatement(0);
-        return statement.toString().equals("return Optional.empty();");
+        return one(statement).toString().equals("return Optional.empty();");
+    }
+
+    private Statement one(Statement statement) {
+        return statement instanceof BlockStmt block && block.getStatements().size() == 1
+                ? block.getStatement(0)
+                : statement;
     }
 
     private Expression staticBuffer(Expression expression, String buffer, boolean write) {

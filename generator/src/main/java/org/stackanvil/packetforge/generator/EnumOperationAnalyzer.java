@@ -60,45 +60,27 @@ final class EnumOperationAnalyzer {
                 WRITE_TAG.require(encoded.get(prefix), read.withName("output", output), "Unknown discriminator writer");
         var layout = WRITE.require(encoded.getLast().orElseThrow(), write, "Unknown virtual operation writer");
         String field = layout.name("field"), decoder = layout.name("decoder"), writer = layout.name("writer");
-        String enumName = analyzer.index.resolve(tag.type("Enum").asString(), source);
-        var enumSource = analyzer.index.source(enumName);
-        if (!(enumSource.declaration() instanceof EnumDeclaration enumeration))
-            throw new Unsupported("Expected an enum");
-        EnumDispatch.captures(enumeration, decoder);
-        List<Field> fields = new ArrayList<>();
-        for (int i = 0; i < prefix; i++) {
-            if (!(statements.get(i) instanceof ExpressionStmt entry)
-                    || !(entry.getExpression() instanceof AssignExpr a)
-                    || !(a.getTarget() instanceof FieldAccessExpr f)
-                    || !(f.getScope() instanceof ThisExpr)
-                    || a.getOperator() != AssignExpr.Operator.ASSIGN
-                    || !(encoded.get(i) instanceof ExpressionStmt e)
-                    || !(e.getExpression() instanceof MethodCallExpr operation))
-                throw new Unsupported("Unknown operation prefix layout");
-            Wire prefixRead = analyzer.read(a.getValue(), input, source);
-            Wire written = analyzer.write(operation, output, f.getNameAsString(), prefixRead, source);
-            if (!prefixRead.type().equals(written.type()) || !prefixRead.shape().equals(written.shape()))
-                throw new Unsupported("Operation prefix wire mismatch");
-            fields.add(new Field(
-                    f.getNameAsString(), Analyzer.declaredType(f.getNameAsString(), source), prefixRead, written));
-        }
-
+        var enumerator = enumDiscriminator(statements.get(prefix), input, source);
+        EnumDispatch.captures(enumerator.declaration(), decoder);
+        String enumName = enumerator.name();
+        var enumSource = enumerator.source();
+        var enumeration = enumerator.declaration();
+        List<Field> fields = new ArrayList<>(CodecHeader.verify(
+                analyzer, statements.subList(0, prefix), encoded.subList(0, prefix), input, output, source));
         var cases = payloads(enumeration, enumSource, layout.name("getter"), writer);
-        var keyRead = statements
-                .get(prefix)
-                .asExpressionStmt()
-                .getExpression()
-                .asVariableDeclarationExpr()
-                .getVariable(0)
-                .getInitializer()
-                .orElseThrow();
-        Wire key = analyzer.read(keyRead, input, source);
         String name = "dispatch_" + Integer.toUnsignedString((enumName + "#operations").hashCode());
 
-        Wire wire =
-                EnumDispatch.register(analyzer, name, key, cases, enumName, "enum-decoder:" + decoder + ":" + writer);
+        Wire wire = EnumDispatch.register(
+                analyzer, name, enumerator.wire(), cases, enumName, "enum-decoder:" + decoder + ":" + writer);
         fields.add(new Field(field, Analyzer.declaredType(field, source), wire, wire));
         return List.copyOf(fields);
+    }
+
+    private EnumDiscriminator enumDiscriminator(Statement statement, String input, SourceIndex.Source source) {
+        var tag = CodecHeader.declarator(statement, "Expected enum discriminator");
+        var value = tag.getInitializer().orElseThrow(() -> new Unsupported("Uninitialized enum discriminator"));
+        if (!(value instanceof MethodCallExpr call)) throw new Unsupported("Enum discriminator is not a call");
+        return EnumDiscriminator.read(analyzer, call, input, source);
     }
 
     private List<DispatchCase> payloads(

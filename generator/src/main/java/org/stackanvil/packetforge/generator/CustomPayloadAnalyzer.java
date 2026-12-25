@@ -103,11 +103,9 @@ final class CustomPayloadAnalyzer {
         String sourceKey = analyzer.codecVariants.getOrDefault(source.name(), source.name());
         String name = "dispatch_" + Integer.toUnsignedString((sourceKey + "#custom:" + limit + "#" + cases).hashCode());
         Wire key = new Wire("net.kyori.adventure.key.Key", "WireCodecs.IDENTIFIER", "IDENTIFIER");
-        Wire fallbackWire = new Wire(
-                "byte[]",
-                "WireCodecs.remainingBytes(" + limit + ")",
-                "remainingBytes(" + limit + ")",
-                "net.minecraft.network.protocol.common.custom.DiscardedPayload#codec");
+        Wire fallbackWire = new RemainingBytes(
+                        limit, "net.minecraft.network.protocol.common.custom.DiscardedPayload#codec")
+                .readWire();
         String entriesCode = String.join(
                 ", ",
                 cases.stream()

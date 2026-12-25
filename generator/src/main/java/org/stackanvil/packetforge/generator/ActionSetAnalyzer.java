@@ -27,11 +27,65 @@ final class ActionSetAnalyzer {
  $factory(this.actions).apply(ByteBufCodecs.list()).encode($output,this.entries);}
 """);
 
+    private record Shape(
+            EnumDeclaration enumeration,
+            SourceIndex.Source enumSource,
+            SourceIndex.Source builderSource,
+            String readerField,
+            String writerField) {}
+
     ProgramLowerer.Lowered lower(Expression codec, SourceIndex.Source source, String generated) {
         var methods = CodecMethods.member(codec, source, analyzer.index);
         if (!methods.constructor()) throw new Unsupported("Expected a packet buffer constructor");
-        String input = methods.input(), output = methods.output();
+        var shape = inspect(methods, source);
+        String enumName = shape.enumSource().name();
+        var cases = actions(shape.enumeration(), shape.enumSource(), shape.builderSource());
+        var enumModel = analyzer.model(enumName);
+        Wire key = new Wire(
+                enumModel.generatedName(),
+                "WireCodecs.enumOrdinal(" + enumModel.generatedName() + ".values())",
+                "enum:" + enumName);
+        String table = "dispatch_" + Integer.toUnsignedString((enumName + "#action-set").hashCode());
+        Wire implementation = EnumDispatch.register(
+                analyzer,
+                table,
+                key,
+                cases,
+                enumName,
+                "enum-actions:" + shape.readerField() + ":" + shape.writerField());
+        Wire mask = new Wire(
+                "java.util.Set<" + key.type() + ">",
+                "ActionSetCodecs.mask(" + key.type() + ".values())",
+                "enum-mask:" + enumName);
+        Wire list = new Wire(
+                "java.util.List<org.stackanvil.packetforge.commons.ActionEntry<" + key.type() + ">>",
+                "",
+                "action-entries<dispatch:" + table + ">");
+        String entryCodec =
+                "WireCodecs.list(ActionSetCodecs.entry(actions, org.stackanvil.packetforge.protocol.GeneratedWireCodecs."
+                        + table
+                        + "_payloads()), Integer.MAX_VALUE)";
+        String decoder = "var actions = "
+                + mask.codec()
+                + ".decode(input);\nvar entries = "
+                + entryCodec
+                + ".decode(input);\nreturn new "
+                + generated
+                + "(actions, entries);";
+        String encoder = "var actions = value.actions();\n"
+                + mask.codec()
+                + ".encode(output, actions);\n"
+                + entryCodec
+                + ".encode(output, value.entries());";
+        return new ProgramLowerer.Lowered(
+                List.of(
+                        new Field("actions", "EnumSet<" + enumName + ">", mask, mask),
+                        new Field("entries", "List<" + source.name() + ".Entry>", list, list)),
+                new Program(decoder, encoder, List.of(mask.shape(), "UUID_CODEC", implementation.shape()), List.of()));
+    }
 
+    private Shape inspect(CodecMethods methods, SourceIndex.Source source) {
+        String input = methods.input(), output = methods.output();
         var bindings = READ.require(
                 methods.read(), AstPattern.bindings().withName("input", input), "Unknown action mask or entry reader");
         WRITE.require(
@@ -82,46 +136,8 @@ final class ActionSetAnalyzer {
         String writerField =
                 actionLoop(writeBody.getStatement(1), actions, enumName, enumSource, "write", entryOutput, entryValue);
         verifyBuilder(builderSource);
-
         EnumDispatch.captures(enumeration, "id", readerField, writerField);
-        var cases = actions(enumeration, enumSource, builderSource);
-        var enumModel = analyzer.model(enumName);
-        Wire key = new Wire(
-                enumModel.generatedName(),
-                "WireCodecs.enumOrdinal(" + enumModel.generatedName() + ".values())",
-                "enum:" + enumName);
-        String table = "dispatch_" + Integer.toUnsignedString((enumName + "#action-set").hashCode());
-        Wire implementation = EnumDispatch.register(
-                analyzer, table, key, cases, enumName, "enum-actions:" + readerField + ":" + writerField);
-        Wire mask = new Wire(
-                "java.util.Set<" + key.type() + ">",
-                "ActionSetCodecs.mask(" + key.type() + ".values())",
-                "enum-mask:" + enumName);
-        Wire list = new Wire(
-                "java.util.List<org.stackanvil.packetforge.commons.ActionEntry<" + key.type() + ">>",
-                "",
-                "action-entries<dispatch:" + table + ">");
-        String entryCodec =
-                "WireCodecs.list(ActionSetCodecs.entry(actions, org.stackanvil.packetforge.protocol.GeneratedWireCodecs."
-                        + table
-                        + "_payloads()), Integer.MAX_VALUE)";
-        String decoder = "var actions = "
-                + mask.codec()
-                + ".decode(input);\nvar entries = "
-                + entryCodec
-                + ".decode(input);\nreturn new "
-                + generated
-                + "(actions, entries);";
-        String encoder = "var actions = value.actions();\n"
-                + mask.codec()
-                + ".encode(output, actions);\n"
-                + entryCodec
-                + ".encode(output, value.entries());";
-        return new ProgramLowerer.Lowered(
-                List.of(
-                        new Field("actions", "EnumSet<" + enumName + ">", mask, mask),
-                        new Field("entries", "List<" + source.name() + ".Entry>", list, list)),
-                new Program(decoder, encoder, List.of(mask.shape(), "UUID_CODEC", implementation.shape()), List.of()));
+        return new Shape(enumeration, enumSource, builderSource, readerField, writerField);
     }
 
     private List<DispatchCase> actions(
