@@ -919,9 +919,12 @@ final class Analyzer {
                 || !enumIdField(continuous.getArgument(0), source).equals(idField)
                 || !isEnumValues(continuous.getArgument(1), source))
             throw new Unsupported("Enum ID lookup is not a matching continuous map");
-        boolean sparse = continuous.getNameAsString().equals("sparse");
-        String policy = continuous.getArgument(2).toString();
-        String defaultConstant = sparse ? enumConstant(continuous.getArgument(2), source) : "";
+        return mappedEnum(source, idField, continuous.getNameAsString().equals("sparse"), continuous.getArgument(2));
+    }
+
+    private Wire mappedEnum(SourceIndex.Source source, String idField, boolean sparse, Expression fallback) {
+        String policy = fallback.toString();
+        String defaultConstant = sparse ? enumConstant(fallback, source) : "";
         if (!sparse
                 && !Set.of(
                                 "ByIdMap.OutOfBoundsStrategy.ZERO",
@@ -1290,7 +1293,9 @@ final class Analyzer {
                             "optional<NBT_COMPOUND>");
                 if (field.equals("OPTIONAL_VAR_INT"))
                     return new Wire("java.util.OptionalInt", "WireCodecs.OPTIONAL_VAR_INT", "OPTIONAL_VAR_INT");
-                if (field.equals("PUBLIC_KEY"))
+                if (field.equals("X509_XDH_PUBLIC_KEY"))
+                    return new Wire("java.security.PublicKey", "CryptoCodecs.XDH_PUBLIC_KEY", "X509_XDH_PUBLIC_KEY");
+                if (field.equals("PUBLIC_KEY") || field.equals("X509_RSA_PUBLIC_KEY"))
                     return new Wire("java.security.PublicKey", "CryptoCodecs.PUBLIC_KEY", "PUBLIC_KEY");
                 if (field.equals("GAME_PROFILE_PROPERTIES"))
                     return new Wire(
@@ -1424,6 +1429,74 @@ final class Analyzer {
         if (expression instanceof MethodCallExpr call && call.getScope().isPresent()) {
             String owner = call.getScope().get().toString();
             String method = call.getNameAsString();
+            if (owner.equals("MinMaxBounds.Bounds")
+                    && method.equals("createStreamCodec")
+                    && call.getArguments().size() == 1) {
+                var bounds = index.source(index.resolve(owner, source));
+                var factories = bounds.declaration().getMethodsByName(method);
+                if (factories.size() != 1) throw new Unsupported("Ambiguous bounds codec");
+                var factory = factories.getFirst();
+                var anonymous = factory.getBody().orElseThrow().findAll(ObjectCreationExpr.class).stream()
+                        .filter(c -> c.getAnonymousClassBody().isPresent())
+                        .findFirst()
+                        .orElseThrow(() -> new Unsupported("Missing bounds codec"));
+                var methods = anonymous.getAnonymousClassBody().orElseThrow().stream()
+                        .filter(MethodDeclaration.class::isInstance)
+                        .map(MethodDeclaration.class::cast)
+                        .toList();
+                if (methods.size() != 2) throw new Unsupported("Unknown bounds methods");
+                var bindings = AstPattern.bindings()
+                        .withName("element", factory.getParameter(0).getNameAsString());
+                AstPattern.statement("""
+                {byte $flags=$input.readByte();
+                Optional<T> $min=($flags & 1)!=0 ? Optional.of($element.decode($input)) : Optional.empty();
+                Optional<T> $max=($flags & 2)!=0 ? Optional.of($element.decode($input)) : Optional.empty();
+                return new MinMaxBounds.Bounds<>($min,$max);}
+                """)
+                        .require(methods.getFirst().getBody().orElseThrow(), bindings, "Unknown bounds reader");
+                AstPattern.statement("""
+                {Optional<T> $min=$value.min(); Optional<T> $max=$value.max();
+                $output.writeByte(($min.isPresent()?1:0)|($max.isPresent()?2:0));
+                $min.ifPresent($v->$element.encode($output,(T)$v));
+                $max.ifPresent($v->$element.encode($output,(T)$v));}
+                """)
+                        .require(methods.getLast().getBody().orElseThrow(), bindings, "Unknown bounds writer");
+                Wire inner = codec(call.getArgument(0), source);
+                return new Wire(
+                        "org.stackanvil.packetforge.commons.NumericBounds<" + boxed(inner.type()) + ">",
+                        "NumericBounds.codec(" + inner.codec() + ")",
+                        "bounds<" + inner.shape() + ">");
+            }
+            if (owner.equals("EnumStreamCodec")
+                    && method.equals("custom")
+                    && call.getArguments().size() == 2
+                    && call.getArgument(0) instanceof MethodReferenceExpr writer
+                    && call.getArgument(1) instanceof MethodReferenceExpr reader
+                    && writer.getScope().equals(reader.getScope())) {
+                Wire result = enumSwitch(
+                        new MethodCallExpr(reader.getScope().clone(), reader.getIdentifier()),
+                        scalar("VarInt"),
+                        source);
+                if (!result.shape()
+                        .endsWith(":" + writer.getIdentifier() + ":"
+                                + scalar("VarInt").shape())) throw new Unsupported("Mismatched enum writer");
+                return result;
+            }
+            if (owner.equals("ByteBufCodecs")
+                    && (method.equals("enumCodec") || method.equals("sparseEnumCodec"))
+                    && (call.getArguments().size() == 3
+                            || method.equals("enumCodec") && call.getArguments().size() == 2)
+                    && call.getArgument(0) instanceof ClassExpr type) {
+                var target = index.source(index.resolve(type.getType().asString(), source));
+                if (!(target.declaration() instanceof EnumDeclaration)) throw new Unsupported("Expected enum class");
+                return mappedEnum(
+                        target,
+                        enumIdField(call.getArgument(1), target),
+                        method.equals("sparseEnumCodec"),
+                        call.getArguments().size() == 3
+                                ? call.getArgument(2)
+                                : new FieldAccessExpr(new NameExpr("ByIdMap.OutOfBoundsStrategy"), "ZERO"));
+            }
             if (owner.equals("CustomPacketPayload")
                     && method.equals("codec")
                     && call.getArguments().size() == 2
@@ -1487,6 +1560,11 @@ final class Analyzer {
                 }
                 if (method.equals("stringUtf8") && call.getArguments().size() == 1)
                     return string(integer(call.getArgument(0), source));
+                if (method.equals("fixedSizeByteArray") && call.getArguments().size() == 1)
+                    return new Wire(
+                            "byte[]",
+                            "WireCodecs.fixedBytes(" + integer(call.getArgument(0), source) + ")",
+                            "fixedBytes:" + integer(call.getArgument(0), source));
                 if (method.equals("byteArray") && call.getArguments().size() == 1)
                     return new Wire(
                             "byte[]",

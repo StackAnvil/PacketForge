@@ -60,8 +60,8 @@ class VanillaCompatibilityTest {
                         (byte) -128,
                         (byte) 127,
                         false),
-                new ClientboundTransferPacket("localhost", 25565),
-                new ClientboundTransferPacket("münchen.example", 65535),
+                new ClientboundTransferPacket("localhost", 25565, java.util.Map.of()),
+                new ClientboundTransferPacket("münchen.example", 65535, java.util.Map.of("key", "value")),
                 new ClientboundSetHealthPacket(17.5f, 20, 3.25f),
                 new ClientboundAnimatePacket(345, 255),
                 new ClientboundBlockChangedAckPacket(-1),
@@ -153,32 +153,45 @@ class VanillaCompatibilityTest {
                             schema.get("shape").getAsString(),
                             variant,
                             models);
-                    var argument = new CommandNode.Argument<ArgumentTypeInfosPayload>(
+                    var argument = new CommandNode.Argument<
+                            SerializableArgumentTypesPayload, SerializableSuggestionTypesPayload>(
                             "argument café",
-                            (ArgumentTypeInfosPayload) GeneratedRoundTripTest.payload(
+                            (SerializableArgumentTypesPayload) GeneratedRoundTripTest.payload(
                                     arguments, branch.get("key").getAsString(), value, models),
-                            suggestions ? Key.key("minecraft:ask_server") : null);
+                            suggestions ? SerializableSuggestionTypesPayload.askServer() : null);
                     samples.add(new ClientboundCommandsPacket(
                             List.of(
-                                    new CommandNode<ArgumentTypeInfosPayload>(0, new int[] {1}, 0, null),
-                                    new CommandNode<ArgumentTypeInfosPayload>(
+                                    new CommandNode<
+                                            SerializableArgumentTypesPayload, SerializableSuggestionTypesPayload>(
+                                            0, new int[] {1}, 0, null),
+                                    new CommandNode<
+                                            SerializableArgumentTypesPayload, SerializableSuggestionTypesPayload>(
                                             46 | (suggestions ? 16 : 0), new int[0], 2, argument),
-                                    new CommandNode<ArgumentTypeInfosPayload>(
+                                    new CommandNode<
+                                            SerializableArgumentTypesPayload, SerializableSuggestionTypesPayload>(
                                             1,
                                             new int[0],
                                             0,
-                                            new CommandNode.Literal<ArgumentTypeInfosPayload>("literal"))),
+                                            new CommandNode.Literal<
+                                                    SerializableArgumentTypesPayload,
+                                                    SerializableSuggestionTypesPayload>("literal"))),
                             0));
                 }
         for (int flags = 0; flags < 256; flags++) {
-            CommandNode.Stub<ArgumentTypeInfosPayload> stub = (flags & 3) == 2
-                    ? new CommandNode.Argument<ArgumentTypeInfosPayload>(
+            CommandNode.Stub<SerializableArgumentTypesPayload, SerializableSuggestionTypesPayload> stub = (flags & 3)
+                            == 2
+                    ? new CommandNode.Argument<SerializableArgumentTypesPayload, SerializableSuggestionTypesPayload>(
                             "argument",
-                            new ArgumentTypeInfosPayload.BrigadierBool(),
-                            (flags & 16) != 0 ? Key.key("minecraft:ask_server") : null)
-                    : (flags & 3) == 1 ? new CommandNode.Literal<ArgumentTypeInfosPayload>("literal") : null;
+                            new SerializableArgumentTypesPayload.Bool(),
+                            (flags & 16) != 0 ? SerializableSuggestionTypesPayload.askServer() : null)
+                    : (flags & 3) == 1
+                            ? new CommandNode.Literal<
+                                    SerializableArgumentTypesPayload, SerializableSuggestionTypesPayload>("literal")
+                            : null;
             samples.add(new ClientboundCommandsPacket(
-                    List.of(new CommandNode<ArgumentTypeInfosPayload>(flags, new int[0], 9, stub)), 0));
+                    List.of(new CommandNode<SerializableArgumentTypesPayload, SerializableSuggestionTypesPayload>(
+                            flags, new int[0], 9, stub)),
+                    0));
         }
         for (var entry : GeneratedProtocol.registry().entries().values()) {
             for (int variant = 0; variant < 3; variant++)
@@ -275,9 +288,9 @@ class VanillaCompatibilityTest {
 
     @Test
     void registryKeepsTheCompleteCatalogueAndBundleOffset() {
-        assertEquals(777, GeneratedProtocol.PROTOCOL_VERSION);
-        assertEquals(260, GeneratedProtocol.DESCRIPTORS.size());
-        assertEquals(260, GeneratedProtocol.registry().entries().size());
+        assertEquals(778, GeneratedProtocol.PROTOCOL_VERSION);
+        assertEquals(264, GeneratedProtocol.DESCRIPTORS.size());
+        assertEquals(264, GeneratedProtocol.registry().entries().size());
         assertTrue(GeneratedProtocol.DESCRIPTORS.stream().allMatch(GeneratedProtocol.Descriptor::supported));
         var play = GeneratedProtocol.DESCRIPTORS.stream()
                 .filter(d -> d.key().state() == PacketRegistry.State.PLAY
@@ -354,7 +367,6 @@ class VanillaCompatibilityTest {
             if (!definition.getKey().startsWith("$dispatch:")) continue;
             var dispatch = definition.getValue();
             String name = dispatch.get("name").getAsString();
-            boolean commandArgument = dispatch.get("registry").getAsString().equals("COMMAND_ARGUMENT_TYPE");
             boolean enumActions =
                     dispatch.get("originalExpression").getAsString().startsWith("enum-actions:");
             boolean enumConstructor =
@@ -364,12 +376,11 @@ class VanillaCompatibilityTest {
             boolean entityMetadata = dispatch.get("registry").getAsString().equals("ENTITY_DATA_SERIALIZERS");
             Class<?> serializerTable =
                     entityMetadata ? loader.loadClass("net.minecraft.network.syncher.EntityDataSerializers") : null;
-            Object defaultOriginal =
-                    entityMetadata || enumOperation || enumConstructor || enumActions || commandArgument
-                            ? null
-                            : loadOriginal(loader, dispatch.get("sourceOwner").getAsString())
-                                    .getField(dispatch.get("sourceCodecField").getAsString())
-                                    .get(null);
+            Object defaultOriginal = entityMetadata || enumOperation || enumConstructor || enumActions
+                    ? null
+                    : loadOriginal(loader, dispatch.get("sourceOwner").getAsString())
+                            .getField(dispatch.get("sourceCodecField").getAsString())
+                            .get(null);
             @SuppressWarnings("unchecked")
             PacketCodec<Object> generated = (PacketCodec<Object>)
                     GeneratedWireCodecs.class.getField(name).get(null);
@@ -410,14 +421,6 @@ class VanillaCompatibilityTest {
                             .getMethod("codec")
                             .invoke(serializer);
                 }
-                if (commandArgument)
-                    original = registryType
-                            .getMethod("byId", int.class)
-                            .invoke(
-                                    loader.loadClass("net.minecraft.core.registries.BuiltInRegistries")
-                                            .getField("COMMAND_ARGUMENT_TYPE")
-                                            .get(null),
-                                    (Integer) key);
                 final Object originalCodec = original;
                 if (registryNames.length > 0) {
                     String registryField = registryNames.length == 1
@@ -488,7 +491,7 @@ class VanillaCompatibilityTest {
                                 output =
                                         friendly.getConstructor(byteBuf, registryAccess)
                                                 .newInstance(outputRaw, registries);
-                        if (entityMetadata || commandArgument) {
+                        if (entityMetadata) {
                             Class<?> varInt = loader.loadClass("net.minecraft.network.VarInt");
                             assertEquals(key, varInt.getMethod("read", byteBuf).invoke(null, inputRaw));
                             varInt.getMethod("write", byteBuf, int.class).invoke(null, outputRaw, (Integer) key);
@@ -566,21 +569,6 @@ class VanillaCompatibilityTest {
                                 writer.setAccessible(true);
                                 writer.invoke(parsed, output);
                             }
-                        } else if (commandArgument) {
-                            var reader = java.util.Arrays.stream(
-                                            originalCodec.getClass().getMethods())
-                                    .filter(m -> m.getName().equals("deserializeFromNetwork") && !m.isBridge())
-                                    .findFirst()
-                                    .orElseThrow();
-                            reader.setAccessible(true);
-                            Object parsed = reader.invoke(originalCodec, input);
-                            var writer = java.util.Arrays.stream(
-                                            originalCodec.getClass().getMethods())
-                                    .filter(m -> m.getName().equals("serializeToNetwork") && !m.isBridge())
-                                    .findFirst()
-                                    .orElseThrow();
-                            writer.setAccessible(true);
-                            writer.invoke(originalCodec, parsed, output);
                         } else {
                             Object parsed = decode.invoke(originalCodec, input);
                             encode.invoke(originalCodec, output, parsed);

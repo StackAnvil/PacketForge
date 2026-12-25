@@ -35,12 +35,14 @@ final class VanillaStatusAudit {
                 "{\"players\":{\"max\":20,\"online\":2,\"sample\":[{\"id\":\"bad\",\"name\":\"name\"}]}}",
                 "{\"players\":{\"max\":20,\"online\":2,\"sample\":true}}",
                 "{\"players\":{\"max\":20}}",
-                "{\"version\":{\"name\":\"26.3\",\"protocol\":777}}",
-                "{\"version\":{\"name\":42,\"protocol\":777}}",
+                "{\"version\":{\"name\":\"26.4\",\"protocol\":778}}",
+                "{\"version\":{\"name\":42,\"protocol\":778}}",
                 "{\"favicon\":\"data:image/png;base64,AQ\\nI=\"}",
                 "{\"favicon\":\"wrong prefix\"}",
                 "{\"favicon\":\"data:image/png;base64,!!!!\"}",
                 "{\"enforcesSecureChat\":1}",
+                "{\"contact\":\"admin@example.org\"}",
+                "{\"contact\":false}",
                 "{\"enforcesSecureChat\":true}",
                 "{\"description\":\"\",\"enforcesSecureChat\":false}",
                 "[]",
@@ -152,13 +154,15 @@ final class VanillaStatusAudit {
                             java.util.Optional.class,
                             java.util.Optional.class,
                             java.util.Optional.class,
-                            boolean.class)
+                            boolean.class,
+                            java.util.Optional.class)
                     .newInstance(
                             description,
                             java.util.Optional.empty(),
                             java.util.Optional.empty(),
                             java.util.Optional.empty(),
-                            false);
+                            false,
+                            java.util.Optional.empty());
             Object packet = loader.loadClass("net.minecraft.network.protocol.status.ClientboundStatusResponsePacket")
                     .getConstructor(nativeStatus)
                     .newInstance(status);
@@ -177,7 +181,7 @@ final class VanillaStatusAudit {
             if (nativeInput != null) byteBuf.getMethod("release").invoke(nativeInput);
             if (nativeOutput != null) byteBuf.getMethod("release").invoke(nativeOutput);
         }
-        assertEquals(52, cases.size());
+        assertEquals(54, cases.size());
         System.out.println("Verified " + (cases.size() + 2) + " status cases against vanilla");
     }
 }

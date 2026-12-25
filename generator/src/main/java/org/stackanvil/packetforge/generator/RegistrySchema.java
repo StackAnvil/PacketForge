@@ -28,6 +28,15 @@ final class RegistrySchema {
                 .orElseThrow();
         if (!(initializer instanceof MethodCallExpr call)) throw new Unsupported("Unknown registry initializer");
         Expression bootstrap = call.getArguments().stream()
+                .map(a -> a instanceof MethodCallExpr wrapper
+                                && wrapper.getNameAsString().equals("staticFieldBootstrap")
+                                && wrapper.getScope()
+                                        .map(Object::toString)
+                                        .orElse("")
+                                        .equals("BuiltinRegistryBuilder")
+                                && wrapper.getArguments().size() == 1
+                        ? wrapper.getArgument(0)
+                        : a)
                 .filter(a -> a instanceof LambdaExpr || a instanceof MethodReferenceExpr)
                 .findFirst()
                 .orElseThrow(() -> new Unsupported("Registry has no static bootstrap"));

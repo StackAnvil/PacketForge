@@ -14,7 +14,11 @@ public sealed interface MovementDelta permits MovementDelta.Linear, MovementDelt
 
     record Step(short x, short y, short z, int ticks) {}
 
-    record Stepped(List<Step> steps) implements MovementDelta {
+    record Stepped(List<Step> steps, boolean startImmediately) implements MovementDelta {
+        public Stepped(List<Step> steps) {
+            this(steps, false);
+        }
+
         public Stepped {
             steps = List.copyOf(steps);
             if (steps.isEmpty()) throw new IllegalArgumentException("Stepped movement needs at least one step");

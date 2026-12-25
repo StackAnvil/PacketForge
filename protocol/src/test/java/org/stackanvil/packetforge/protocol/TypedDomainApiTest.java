@@ -21,7 +21,7 @@ class TypedDomainApiTest {
         assertEquals(Component.text("Server"), status.status().description());
         var display = SlotDisplayPayload.onlyWithComponent(SlotDisplayPayload.item(1), DataComponentTypes.DAMAGE);
         assertSame(DataComponentTypes.DAMAGE, display.value().component());
-        var hidden = new TooltipDisplay(false, Set.of(DataComponentTypes.DAMAGE));
+        var hidden = new TooltipDisplay(false, false, Set.of(DataComponentTypes.DAMAGE));
         assertTrue(hidden.hiddenComponents().contains(DataComponentTypes.DAMAGE));
     }
 

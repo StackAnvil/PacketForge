@@ -6,7 +6,7 @@ import com.github.javaparser.ast.body.CompactConstructorDeclaration;
 import com.github.javaparser.ast.body.ConstructorDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.RecordDeclaration;
-import com.github.javaparser.ast.expr.Expression;
+import com.github.javaparser.ast.expr.*;
 import java.util.List;
 import org.stackanvil.packetforge.generator.Analyzer.Field;
 import org.stackanvil.packetforge.generator.Analyzer.Wire;
@@ -117,10 +117,31 @@ final class CommandPacketAnalyzer {
 
     Lowered lower(Expression codec, SourceIndex.Source source) {
         var entry = inspect(codec, source);
+        if (codec instanceof MethodCallExpr call && call.getNameAsString().equals("mapStream")) {
+            Wire arguments = analyzer.codec(
+                    new FieldAccessExpr(new NameExpr("SerializableArgumentTypes"), "STREAM_CODEC"), source);
+            Wire suggestions = analyzer.codec(
+                    new FieldAccessExpr(new NameExpr("SerializableSuggestionTypes"), "STREAM_CODEC"), source);
+            Wire nodes = new Wire(
+                    "java.util.List<org.stackanvil.packetforge.commons.CommandNode<" + arguments.type() + ","
+                            + suggestions.type() + ">>",
+                    "WireCodecs.list(CommandTreeCodecs.node(" + arguments.codec() + "," + suggestions.codec()
+                            + "), Integer.MAX_VALUE)",
+                    "command-nodes<" + arguments.shape() + "," + suggestions.shape() + ">");
+            return nodes(entry, nodes);
+        }
         return layout(entry, new CommandArgumentAnalyzer(analyzer).table());
     }
 
     SourceIndex.Source inspect(Expression codec, SourceIndex.Source source) {
+        var mapped = AstPattern.expression(
+                        "$raw.mapStream($s -> new RegistryFriendlyByteBuf($s.unwrap(), RegistryAccess.fromRegistryOfRegistries(BuiltInRegistries.REGISTRY)))")
+                .match(codec);
+        if (mapped.isPresent())
+            codec = source.declaration()
+                    .getFieldByName(mapped.get().name("raw"))
+                    .flatMap(f -> f.getVariable(0).getInitializer())
+                    .orElseThrow(() -> new Unsupported("Missing command raw codec"));
         var packet = PACKET_CODEC.require(codec, AstPattern.bindings(), "Unknown command packet composite layout");
         requireOwner(packet, "Packet", source, source.name());
         var initializer = source.declaration()
@@ -143,7 +164,8 @@ final class CommandPacketAnalyzer {
                 writer.getBody().orElseThrow(),
                 parameters(writer, "output"),
                 "Command node writer differs from its reader");
-        verifyStubs(source, header.name("readStub"));
+        if (mapped.isPresent()) verifyRegistryStubs(source, header.name("readStub"));
+        else verifyStubs(source, header.name("readStub"));
         verifyValidation(source, entry);
         return entry;
     }
@@ -155,12 +177,65 @@ final class CommandPacketAnalyzer {
                 "WireCodecs.list(CommandTreeCodecs.node(org.stackanvil.packetforge.protocol.GeneratedWireCodecs." + name
                         + "_payloads()), Integer.MAX_VALUE)",
                 "command-nodes<" + table.shape() + ">");
+        return nodes(entry, entries);
+    }
+
+    private Lowered nodes(SourceIndex.Source entry, Wire entries) {
         Wire root = new Wire("int", "WireCodecs.VAR_INT", "VAR_INT");
         return new Lowered(
                 List.of(
                         new Field("entries", "List<" + entry.name() + ">", entries, entries),
                         new Field("rootIndex", "int", root, root)),
                 List.of("CommandTreeCodecs.validate(entries);"));
+    }
+
+    private void verifyRegistryStubs(SourceIndex.Source source, String helper) {
+        var reader = method(source, helper, 2);
+        AstPattern.statement("""
+        {
+            int $type = $flags & 3;
+            if ($type == 2) {
+                StreamCodec<RegistryFriendlyByteBuf, ? extends ClientboundCommandsPacket.NodeStub> $codec = ($flags & 16) != 0
+                    ? ClientboundCommandsPacket.ArgumentNodeStubWithSuggestion.STREAM_CODEC
+                    : ClientboundCommandsPacket.ArgumentNodeStubWithoutSuggestion.STREAM_CODEC;
+                return $codec.decode($input);
+            } else {
+                return $type == 1 ? ClientboundCommandsPacket.LiteralNodeStub.STREAM_CODEC.decode($input) : null;
+            }
+        }
+        """)
+                .require(
+                        reader.getBody().orElseThrow(),
+                        parameters(reader, "input", "flags"),
+                        "Unknown registry-backed command stub");
+        for (String name :
+                List.of("LiteralNodeStub", "ArgumentNodeStubWithoutSuggestion", "ArgumentNodeStubWithSuggestion")) {
+            var stub = analyzer.index.source(source.name() + "." + name);
+            var fields = new java.util.ArrayList<>(List.of("id"));
+            String type = "ClientboundCommandsPacket." + name;
+            String shape = "StreamCodec.composite(ByteBufCodecs.STRING_UTF8," + type + "::id,";
+            if (name.startsWith("Argument")) {
+                fields.add("argument");
+                shape += "SerializableArgumentTypes.STREAM_CODEC," + type + "::argument,";
+            }
+            if (name.endsWith("WithSuggestion")) {
+                fields.add("customSuggestion");
+                shape += "SerializableSuggestionTypes.STREAM_CODEC," + type + "::customSuggestion,";
+            }
+            requireWireRecord(stub, fields);
+            var init = stub.declaration()
+                    .getFieldByName("STREAM_CODEC")
+                    .flatMap(f -> f.getVariable(0).getInitializer())
+                    .orElseThrow(() -> new Unsupported("Missing stub codec"));
+            AstPattern.expression(shape + type + "::new)")
+                    .require(init, AstPattern.bindings(), "Unknown command stub fields");
+            var writer = method(stub, "write", 1);
+            AstPattern.statement("{ STREAM_CODEC.encode($output,this); }")
+                    .require(
+                            writer.getBody().orElseThrow(),
+                            parameters(writer, "output"),
+                            "Unexpected command stub writer");
+        }
     }
 
     private void verifyStubs(SourceIndex.Source source, String helper) {

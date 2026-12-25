@@ -11,7 +11,7 @@ class MovementCodecsTest {
     void roundTripsLinearAndTimedMovementWithoutOwningTheOuterCount() {
         for (MovementDelta value : List.of(
                 new MovementDelta.Linear(Short.MIN_VALUE, (short) 0, Short.MAX_VALUE),
-                new MovementDelta.Stepped(List.of(new MovementDelta.Step((short) 1, (short) -2, (short) 3, 128))),
+                new MovementDelta.Stepped(List.of(new MovementDelta.Step((short) 1, (short) -2, (short) 3, 128)), true),
                 new MovementDelta.Stepped(List.of(
                         new MovementDelta.Step((short) 0, Short.MIN_VALUE, Short.MAX_VALUE, -1),
                         new MovementDelta.Step((short) 4, (short) 5, (short) 6, 0))))) {

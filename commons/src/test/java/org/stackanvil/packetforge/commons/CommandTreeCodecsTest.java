@@ -20,13 +20,14 @@ class CommandTreeCodecsTest {
         var codec = CommandTreeCodecs.node(
                 Map.of(123, WireCodecs.mapped(WireCodecs.INT, ArgumentValue::new, ArgumentValue::value)));
         for (var node : List.of(
-                new CommandNode<ArgumentValue>(0, new int[] {1, 2}, 0, null),
-                new CommandNode<ArgumentValue>(13, new int[0], 123, new CommandNode.Literal<ArgumentValue>("café")),
-                new CommandNode<ArgumentValue>(
+                new CommandNode<ArgumentValue, Key>(0, new int[] {1, 2}, 0, null),
+                new CommandNode<ArgumentValue, Key>(
+                        13, new int[0], 123, new CommandNode.Literal<ArgumentValue, Key>("café")),
+                new CommandNode<ArgumentValue, Key>(
                         50,
                         new int[] {0},
                         0,
-                        new CommandNode.Argument<ArgumentValue>(
+                        new CommandNode.Argument<ArgumentValue, Key>(
                                 "argument", new ArgumentValue(Integer.MIN_VALUE), Key.key("minecraft:ask_server"))))) {
             var buffer = Unpooled.buffer();
             try {
@@ -80,19 +81,20 @@ class CommandTreeCodecsTest {
     @Test
     void validatesChildAndRedirectGraphsSeparatelyAndIgnoresReferencesOutsideTheNodeSet() {
         CommandTreeCodecs.validate(List.of(
-                new CommandNode<ArgumentValue>(0, new int[] {1, 1}, 0, null),
-                new CommandNode<ArgumentValue>(8, new int[] {-1, 9}, 0, null)));
+                new CommandNode<ArgumentValue, Key>(0, new int[] {1, 1}, 0, null),
+                new CommandNode<ArgumentValue, Key>(8, new int[] {-1, 9}, 0, null)));
         assertThrows(
                 IllegalStateException.class,
-                () -> CommandTreeCodecs.validate(List.of(new CommandNode<ArgumentValue>(0, new int[] {0}, 0, null))));
+                () -> CommandTreeCodecs.validate(
+                        List.of(new CommandNode<ArgumentValue, Key>(0, new int[] {0}, 0, null))));
         assertThrows(
                 IllegalStateException.class,
-                () -> CommandTreeCodecs.validate(List.of(new CommandNode<ArgumentValue>(8, new int[0], 0, null))));
+                () -> CommandTreeCodecs.validate(List.of(new CommandNode<ArgumentValue, Key>(8, new int[0], 0, null))));
         assertThrows(
                 IllegalStateException.class,
                 () -> CommandTreeCodecs.validate(List.of(
-                        new CommandNode<ArgumentValue>(0, new int[] {1}, 0, null),
-                        new CommandNode<ArgumentValue>(0, new int[] {0}, 0, null))));
+                        new CommandNode<ArgumentValue, Key>(0, new int[] {1}, 0, null),
+                        new CommandNode<ArgumentValue, Key>(0, new int[] {0}, 0, null))));
         CommandTreeCodecs.validate(List.of());
     }
 }

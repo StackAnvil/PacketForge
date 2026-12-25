@@ -726,7 +726,8 @@ final class ProgramLowerer {
                     call.setArgument(i, (Expression) call.getArgument(i).accept(this, null));
                 return call;
             }
-            if (scope.equals("Mth") && Set.of("clamp", "abs", "min", "max").contains(method)) {
+            if ((scope.equals("Mth") || scope.equals("Math"))
+                    && Set.of("clamp", "abs", "min", "max").contains(method)) {
                 call.setScope(new NameExpr("Math"));
                 for (int i = 0; i < call.getArguments().size(); i++)
                     call.setArgument(i, (Expression) call.getArgument(i).accept(this, null));
@@ -885,6 +886,9 @@ final class ProgramLowerer {
 
         @Override
         public Visitable visit(ObjectCreationExpr creation, Void ignored) {
+            if (creation.getType().getNameAsString().equals("ArrayList")
+                    && creation.getArguments().isEmpty()
+                    && creation.getAnonymousClassBody().isEmpty()) return expression("new java.util.ArrayList<>()");
             if (Set.of("IllegalArgumentException", "IllegalStateException").contains(creation.getTypeAsString())) {
                 super.visit(creation, ignored);
                 return creation;

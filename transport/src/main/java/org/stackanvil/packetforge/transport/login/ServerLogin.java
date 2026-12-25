@@ -34,6 +34,7 @@ public final class ServerLogin extends Login {
         HELLO,
         KEY,
         AUTHENTICATING,
+        ENABLING_ENCRYPTION,
         ACKNOWLEDGEMENT,
         CONFIGURATION,
         FINISHING,
@@ -49,7 +50,8 @@ public final class ServerLogin extends Login {
     private final UUID sessionId;
     private final boolean allowTransfers;
     private final boolean verifyClientAddress;
-    private final byte[] challenge = new byte[4];
+    private final long salt = RANDOM.nextLong();
+    private Session.Encryption pendingEncryption;
     private Phase phase = Phase.HANDSHAKE;
     private String username;
     private GameProfile profile;
@@ -67,7 +69,7 @@ public final class ServerLogin extends Login {
         sessionId = options.sessionId;
         allowTransfers = options.allowTransfers;
         verifyClientAddress = options.verifyClientAddress;
-        RANDOM.nextBytes(challenge);
+
         session.addListener(this);
     }
 
@@ -92,10 +94,8 @@ public final class ServerLogin extends Login {
         private boolean verifyClientAddress;
 
         private Builder(KeyPair keys, ServerAuthenticator authenticator) {
-            if (keys != null
-                    && (!"RSA".equalsIgnoreCase(keys.getPublic().getAlgorithm())
-                            || !"RSA".equalsIgnoreCase(keys.getPrivate().getAlgorithm())))
-                throw new IllegalArgumentException("Server login requires RSA keys");
+            if (keys != null && (!LoginCrypto.x25519(keys.getPublic()) || !LoginCrypto.x25519(keys.getPrivate())))
+                throw new IllegalArgumentException("Server login requires X25519 keys");
             this.keys = keys;
             this.authenticator = authenticator;
         }
@@ -136,7 +136,7 @@ public final class ServerLogin extends Login {
             watch(session.setStates(State.LOGIN, State.LOGIN));
             if (intention.protocolVersion() != GeneratedProtocol.PROTOCOL_VERSION)
                 rejectInternal(new LoginException(
-                        Component.translatable("multiplayer.disconnect.incompatible", Component.text("26.3"))));
+                        Component.translatable("multiplayer.disconnect.incompatible", Component.text("26.4"))));
             else if (intention.intention() == ClientIntent.TRANSFER && !allowTransfers)
                 rejectInternal(new LoginException(Component.translatable("multiplayer.disconnect.transfers_disabled")));
         } else if (packet instanceof ServerboundHelloPacket hello) {
@@ -146,41 +146,47 @@ public final class ServerLogin extends Login {
             if (keys == null) accept(LoginCrypto.offlineProfile(username));
             else {
                 phase = Phase.KEY;
-                watch(session.send(new ClientboundHelloPacket(
-                        "", keys.getPublic().getEncoded(), challenge.clone(), authenticator != null)));
+                watch(session.send(new ClientboundKeyPacket(salt, "server", keys.getPublic(), authenticator != null)));
             }
         } else if (packet instanceof ServerboundKeyPacket response) {
             require(Phase.KEY);
             try {
-                var secret = LoginCrypto.sharedSecret(keys.getPrivate(), response, challenge);
+                var exchange = LoginCrypto.exchange(
+                        keys, response.clientKey(), true, salt, authenticator != null, "server", username);
+                if (!java.security.MessageDigest.isEqual(exchange.signature(), response.signature()))
+                    throw new GeneralSecurityException("Invalid login signature");
+                pendingEncryption = exchange.encryption();
                 phase = Phase.AUTHENTICATING;
-                String hash = LoginCrypto.serverHash("", keys.getPublic(), secret);
-                watch(session.enableEncryption(secret).thenRun(() -> {
-                    if (authenticator == null) {
-                        accept(LoginCrypto.offlineProfile(username));
-                        return;
-                    }
-                    var address = verifyClientAddress && session.remoteAddress() instanceof InetSocketAddress remote
-                            ? remote.getAddress()
-                            : null;
-                    var result = Objects.requireNonNull(authenticator.hasJoinedServer(username, hash, address));
-                    result.whenComplete((verified, cause) -> dispatch(() -> {
-                        require(Phase.AUTHENTICATING);
-                        if (cause != null || verified == null)
-                            rejectInternal(new LoginException(
-                                    Component.translatable(
-                                            cause == null
-                                                    ? "multiplayer.disconnect.unverified_username"
-                                                    : "multiplayer.disconnect.authservers_down"),
-                                    cause == null ? null : unwrap(cause)));
-                        else accept(verified);
-                    }));
+                String hash = exchange.authenticationDigest();
+                if (authenticator == null) {
+                    accept(LoginCrypto.offlineProfile(username));
+                    return;
+                }
+                var address = verifyClientAddress && session.remoteAddress() instanceof InetSocketAddress remote
+                        ? remote.getAddress()
+                        : null;
+                var result = Objects.requireNonNull(authenticator.hasJoinedServer(username, hash, address));
+                result.whenComplete((verified, cause) -> dispatch(() -> {
+                    require(Phase.AUTHENTICATING);
+                    if (cause != null || verified == null)
+                        rejectInternal(new LoginException(
+                                Component.translatable(
+                                        cause == null
+                                                ? "multiplayer.disconnect.unverified_username"
+                                                : "multiplayer.disconnect.authservers_down"),
+                                cause == null ? null : unwrap(cause)));
+                    else accept(verified);
                 }));
             } catch (GeneralSecurityException invalid) {
                 throw new IllegalArgumentException("Invalid client key response", invalid);
             }
+        } else if (packet instanceof ServerboundOptionsAppliedPacket) {
+            require(Phase.ENABLING_ENCRYPTION);
+            watch(session.enableEncryption(pendingEncryption).thenRun(this::finishLogin));
+            pendingEncryption = null;
         } else if (packet instanceof ServerboundLoginAcknowledgedPacket) {
             require(Phase.ACKNOWLEDGEMENT);
+            if (compression >= 0) watch(session.setCompressionThreshold(compression));
             phase = Phase.CONFIGURATION;
             watch(session.setStates(State.CONFIGURATION, State.CONFIGURATION)
                     .thenRun(() -> authenticated.complete(profile)));
@@ -204,10 +210,16 @@ public final class ServerLogin extends Login {
             throw new IllegalArgumentException("Authenticated profile does not match the requested username");
         profile = new GameProfile(
                 Objects.requireNonNull(verified.id()), verified.name(), List.copyOf(verified.properties()));
+        if (pendingEncryption != null) {
+            phase = Phase.ENABLING_ENCRYPTION;
+            watch(session.send(new ClientboundApplyOptionsPacket((byte) 1)));
+        } else finishLogin();
+    }
+
+    private void finishLogin() {
         phase = Phase.ACKNOWLEDGEMENT;
-        if (compression >= 0)
-            watch(session.sendAndSetCompression(new ClientboundLoginCompressionPacket(compression), compression));
-        watch(session.send(new ClientboundLoginFinishedPacket(profile, sessionId)));
+        if (compression >= 0) watch(session.send(new ClientboundSetupCompressionPacket(compression)));
+        watch(session.send(new ClientboundLoginFinishedPacket(profile, sessionId, (byte) (compression >= 0 ? 2 : 0))));
     }
 
     /** Sends the terminal configuration packet and completes after the client's acknowledgement. */
@@ -247,7 +259,7 @@ public final class ServerLogin extends Login {
     private void rejectInternal(LoginException failure) {
         if (phase == Phase.REJECTED) return;
         boolean login = switch (phase) {
-            case HANDSHAKE, HELLO, KEY, AUTHENTICATING, ACKNOWLEDGEMENT -> true;
+            case HANDSHAKE, HELLO, KEY, AUTHENTICATING, ENABLING_ENCRYPTION, ACKNOWLEDGEMENT -> true;
             default -> false;
         };
         phase = Phase.REJECTED;

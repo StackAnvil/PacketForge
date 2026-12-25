@@ -37,7 +37,7 @@ class DataComponentTypesTest {
                     .filter(value -> value.get("registry").getAsString().equals("DATA_COMPONENT_TYPE"))
                     .findFirst()
                     .orElseThrow();
-            assertEquals(122, DataComponentTypes.values().size());
+            assertEquals(123, DataComponentTypes.values().size());
             assertEquals(
                     table.getAsJsonArray("cases").size(),
                     DataComponentTypes.values().size());
@@ -51,7 +51,7 @@ class DataComponentTypesTest {
                 assertSame(type, DataComponentTypes.byKey(key));
             }
             assertThrows(IllegalArgumentException.class, () -> DataComponentTypes.byId(-1));
-            assertThrows(IllegalArgumentException.class, () -> DataComponentTypes.byId(122));
+            assertThrows(IllegalArgumentException.class, () -> DataComponentTypes.byId(123));
             assertThrows(IllegalArgumentException.class, () -> DataComponentTypes.byKey(Key.key("test:missing")));
             assertThrows(
                     UnsupportedOperationException.class,
@@ -106,7 +106,7 @@ class DataComponentTypesTest {
                     int damage = patch.get(DataComponentTypes.DAMAGE).orElseThrow();
                     ComponentPatch named = ComponentPatch.builder().set(DataComponentTypes.CUSTOM_NAME, Component.text("name")).build();
                     ClientboundCooldownPacket cooldown = new ClientboundCooldownPacket(Key.key("test:cooldown"), 20);
-                    CommandNode.Argument<ArgumentTypeInfosPayload> argument = new CommandNode.Argument<>("argument", new ArgumentTypeInfosPayload.BrigadierBool(), null);
+                    CommandNode.Argument<SerializableArgumentTypesPayload,SerializableSuggestionTypesPayload> argument = new CommandNode.Argument<>("argument", new SerializableArgumentTypesPayload.Bool(), null);
                     EntityDataSerializersPayload metadata = new EntityDataSerializersPayload.Byte((byte) 1);
                     ClientboundStatusResponsePacket status = new ClientboundStatusResponsePacket(new ServerStatus(Component.text("server")));
                     HashedPatchMap hashes = new HashedPatchMap(Map.of(DataComponentTypes.DAMAGE, 123), Set.of());
@@ -124,7 +124,7 @@ class DataComponentTypesTest {
                 "Component.text(\"name\")", "new org.stackanvil.packetforge.commons.NbtTag.StringValue(\"name\")")));
         assertFalse(compile(source.replace("Key.key(\"test:cooldown\")", "\"test:cooldown\"")));
         assertFalse(compile(
-                source.replace("new ArgumentTypeInfosPayload.BrigadierBool()", "new ParticleTypesPayload.Flame()")));
+                source.replace("new SerializableArgumentTypesPayload.Bool()", "new ParticleTypesPayload.Flame()")));
         assertFalse(compile(source.replace(
                 "new EntityDataSerializersPayload.Byte((byte) 1)",
                 "new EntityDataSerializersPayload.Byte(\"wrong\")")));

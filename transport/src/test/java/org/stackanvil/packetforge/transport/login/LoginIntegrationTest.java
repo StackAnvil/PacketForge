@@ -125,12 +125,14 @@ class LoginIntegrationTest {
             assertFalse(pair.serverLogin.authenticated().isDone());
             clientJoined.complete(null);
             assertEquals(sentHash, await(serverHash));
-            assertTrue(pair.client.isEncrypted());
-            assertTrue(pair.serverLogin.session().isEncrypted());
+            assertFalse(pair.client.isEncrypted());
+            assertFalse(pair.serverLogin.session().isEncrypted());
             assertFalse(pair.clientLogin.authenticated().isDone());
             serverVerified.complete(verifiedProfile);
             assertEquals(verifiedProfile, await(pair.clientLogin.authenticated()));
             assertEquals(verifiedProfile, await(pair.serverLogin.authenticated()));
+            assertTrue(pair.client.isEncrypted());
+            assertTrue(pair.serverLogin.session().isEncrypted());
             await(pair.serverLogin.finishConfiguration());
             await(pair.clientLogin.ready());
             assertEquals(0, pair.client.compressionThreshold());
@@ -249,7 +251,7 @@ class LoginIntegrationTest {
     void configurationPacketsRemainAvailableAndCommonRepliesAreAutomatic() throws Exception {
         var cookie = Key.key("packetforge:test");
         var store = CookieStore.inMemory();
-        var known = new KnownPack("minecraft", "core", "26.3");
+        var known = new KnownPack("minecraft", "core", "26.4");
         try (var pair = new Pair(
                 ServerLogin.offline(), builder -> builder.cookies(store).knownPacks(packs -> packs))) {
             await(pair.serverLogin.authenticated());
@@ -306,16 +308,43 @@ class LoginIntegrationTest {
     }
 
     @Test
-    void invalidClientChallengeNeverEnablesEncryptionOrAuthenticates() throws Exception {
+    void rejectsOptionsWithoutKeysOrCompressionThreshold() throws Exception {
+        try (var transport = new TcpTransport()) {
+            for (byte flags : new byte[] {1, 2}) {
+                try (var listener = await(transport.bind(
+                        LOOPBACK,
+                        server -> server.onPacket(packet -> {
+                            if (packet instanceof ClientIntentionPacket) server.setStates(State.LOGIN, State.LOGIN);
+                            else if (packet instanceof ServerboundHelloPacket)
+                                server.send(new ClientboundApplyOptionsPacket(flags));
+                        })))) {
+                    var attached = new CompletableFuture<ClientLogin>();
+                    var client = await(transport.connect(
+                            listener.localAddress(),
+                            session -> attached.complete(ClientLogin.offline(USERNAME, "localhost", 25565)
+                                    .attach(session))));
+                    var login = await(attached);
+                    var failure = assertThrows(ExecutionException.class, () -> await(login.authenticated()));
+                    assertInstanceOf(IllegalStateException.class, failure.getCause());
+                    await(client.closeFuture());
+                    assertFalse(client.isEncrypted());
+                    assertEquals(-1, client.compressionThreshold());
+                }
+            }
+        }
+    }
+
+    @Test
+    void invalidClientSignatureNeverEnablesEncryptionOrAuthenticates() throws Exception {
         try (var transport = new TcpTransport()) {
             var accepted = new CompletableFuture<ServerLogin>();
             try (var listener = await(transport.bind(
                     LOOPBACK,
                     session -> accepted.complete(ServerLogin.online(KEYS, (username, hash, address) -> {
-                                throw new AssertionError("Invalid challenge must not reach the verifier");
+                                throw new AssertionError("Invalid signature must not reach the verifier");
                             })
                             .attach(session))))) {
-                var hello = new CompletableFuture<ClientboundHelloPacket>();
+                var hello = new CompletableFuture<ClientboundKeyPacket>();
                 var client = await(transport.connect(
                         listener.localAddress(),
                         session -> session.addListener(new SessionListener() {
@@ -336,14 +365,22 @@ class LoginIntegrationTest {
 
                             @Override
                             public void packetReceived(Session connection, Packet packet) {
-                                if (packet instanceof ClientboundHelloPacket request) hello.complete(request);
+                                if (packet instanceof ClientboundKeyPacket request) hello.complete(request);
                             }
                         })));
                 var request = await(hello);
-                byte[] wrong = request.challenge().clone();
+                var keys = LoginCrypto.generateKeyPair();
+                byte[] wrong = LoginCrypto.exchange(
+                                keys,
+                                request.serverKey(),
+                                false,
+                                request.salt(),
+                                request.shouldAuthenticate(),
+                                request.serverId(),
+                                USERNAME)
+                        .signature();
                 wrong[0] ^= 1;
-                await(client.send(LoginCrypto.keyResponse(
-                        LoginCrypto.publicKey(request.publicKey()), LoginCrypto.generateSecretKey(), wrong)));
+                await(client.send(new ServerboundKeyPacket(keys.getPublic(), wrong)));
                 var server = await(accepted);
                 assertThrows(ExecutionException.class, () -> await(server.authenticated()));
                 await(server.session().closeFuture());

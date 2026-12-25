@@ -41,6 +41,7 @@ final class MovementDeltaAnalyzer {
                         "readShort",
                         "readShort",
                         "readShort",
+                        "readBoolean",
                         "readableBytes",
                         "readVarInt",
                         "readShort",
@@ -50,6 +51,7 @@ final class MovementDeltaAnalyzer {
                         "writeShort",
                         "writeShort",
                         "writeShort",
+                        "writeBoolean",
                         "writeVarInt",
                         "writeShort",
                         "writeShort",
@@ -73,8 +75,8 @@ final class MovementDeltaAnalyzer {
                 .filter(c -> c.getScope().map(Object::toString).orElse("").equals(output))
                 .map(c -> c.getArguments().toString())
                 .toList();
-        if (!writeArguments.equals(
-                List.of("[xa]", "[ya]", "[za]", "[step.ticks]", "[step.xa]", "[step.ya]", "[step.za]")))
+        if (!writeArguments.equals(List.of(
+                "[xa]", "[ya]", "[za]", "[startImmediately]", "[step.ticks]", "[step.xa]", "[step.ya]", "[step.za]")))
             throw new Unsupported("Movement-delta component order changed");
         if (read.getBody().get().findAll(BinaryExpr.class).stream()
                 .noneMatch(b -> b.getOperator() == BinaryExpr.Operator.DIVIDE

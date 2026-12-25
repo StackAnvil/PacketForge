@@ -49,7 +49,7 @@ class PayloadApiTest {
                         .getAsString()));
             sealed++;
         }
-        assertEquals(21, sealed);
+        assertEquals(22, sealed);
         assertEquals(1, components);
     }
 

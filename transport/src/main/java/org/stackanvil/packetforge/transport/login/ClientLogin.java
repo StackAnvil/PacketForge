@@ -46,6 +46,8 @@ public final class ClientLogin extends Login {
     private final HashSet<Integer> pendingQueries = new HashSet<>();
     private Phase phase = Phase.NEW;
     private boolean receivedHello;
+    private Session.Encryption pendingEncryption;
+    private Integer pendingCompression;
 
     private ClientLogin(Session session, Builder options) {
         super(session);
@@ -94,7 +96,7 @@ public final class ClientLogin extends Login {
             this.profile = new GameProfile(
                     Objects.requireNonNull(profile.id()), profile.name(), List.copyOf(profile.properties()));
             this.host = Objects.requireNonNull(host);
-            if (host.length() > 255 || port < 0 || port > 65535)
+            if (host.length() > 1024 || port < 0 || port > 65535)
                 throw new IllegalArgumentException("Invalid handshake address");
             this.port = port;
         }
@@ -163,19 +165,25 @@ public final class ClientLogin extends Login {
                     request.key(), cookies.get(request.key()).orElse(null))));
         } else if (packet instanceof ClientboundStoreCookiePacket cookie) {
             cookies.put(cookie.key(), cookie.payload());
-        } else if (packet instanceof ClientboundHelloPacket hello) {
+        } else if (packet instanceof ClientboundKeyPacket hello) {
             encrypt(hello);
-        } else if (packet instanceof ClientboundLoginCompressionPacket compression) {
+        } else if (packet instanceof ClientboundSetupCompressionPacket compression) {
             require(Phase.LOGIN);
-            watch(session.setCompressionThreshold(compression.compressionThreshold()));
+            if (pendingCompression != null
+                    || session.compressionThreshold() >= 0
+                    || compression.compressionThreshold() < 0)
+                throw new IllegalStateException("Invalid compression negotiation");
+            pendingCompression = compression.compressionThreshold();
+        } else if (packet instanceof ClientboundApplyOptionsPacket options) {
+            require(Phase.LOGIN);
+            watch(acknowledge(new ServerboundOptionsAppliedPacket(), options.options(), State.LOGIN));
         } else if (packet instanceof ClientboundCustomQueryPacket query) {
             answer(query);
         } else if (packet instanceof ClientboundLoginFinishedPacket finished) {
             require(Phase.LOGIN);
             if (!pendingQueries.isEmpty()) throw new IllegalStateException("Login finished with unanswered queries");
             phase = Phase.CONFIGURATION;
-            watch(session.setInboundState(State.CONFIGURATION));
-            watch(session.sendAndTransition(new ServerboundLoginAcknowledgedPacket(), State.CONFIGURATION)
+            watch(acknowledge(new ServerboundLoginAcknowledgedPacket(), finished.options(), State.CONFIGURATION)
                     .thenRun(() -> authenticated.complete(finished.gameProfile())));
         } else if (packet instanceof ClientboundSelectKnownPacks packs) {
             require(Phase.CONFIGURATION);
@@ -209,18 +217,38 @@ public final class ClientLogin extends Login {
         }
     }
 
-    private void encrypt(ClientboundHelloPacket hello) {
+    private CompletionStage<Void> acknowledge(Packet packet, byte flags, State next) {
+        boolean encrypt = (flags & 1) != 0;
+        boolean compress = (flags & 2) != 0;
+        if ((flags & ~3) != 0 || encrypt && pendingEncryption == null || compress && pendingCompression == null)
+            throw new IllegalStateException("Unnegotiated connection options");
+        if (next == State.CONFIGURATION && !encrypt && pendingEncryption != null)
+            throw new IllegalStateException("Server did not enable negotiated encryption");
+        var result = session.acknowledgeOptions(
+                packet, encrypt ? pendingEncryption : null, compress ? pendingCompression : null, next);
+        if (encrypt) pendingEncryption = null;
+        if (compress) pendingCompression = null;
+        return result;
+    }
+
+    private void encrypt(ClientboundKeyPacket hello) {
         require(Phase.LOGIN);
         if (receivedHello) throw new IllegalStateException("Duplicate encryption request");
         receivedHello = true;
         phase = Phase.AUTHENTICATING;
         try {
-            var key = LoginCrypto.publicKey(hello.publicKey());
-            var secret = LoginCrypto.generateSecretKey();
-            var answer = LoginCrypto.keyResponse(key, secret, hello.challenge());
+            var keys = LoginCrypto.generateKeyPair();
+            var exchange = LoginCrypto.exchange(
+                    keys,
+                    hello.serverKey(),
+                    false,
+                    hello.salt(),
+                    hello.shouldAuthenticate(),
+                    hello.serverId(),
+                    profile.name());
+            var answer = new ServerboundKeyPacket(keys.getPublic(), exchange.signature());
             CompletionStage<Void> joined = hello.shouldAuthenticate()
-                    ? Objects.requireNonNull(authenticator.joinServer(
-                            profile.id(), LoginCrypto.serverHash(hello.serverId(), key, secret)))
+                    ? Objects.requireNonNull(authenticator.joinServer(profile.id(), exchange.authenticationDigest()))
                     : CompletableFuture.completedFuture(null);
             joined.whenComplete((ignored, cause) -> {
                 if (cause != null) fail(cause);
@@ -228,7 +256,8 @@ public final class ClientLogin extends Login {
                     dispatch(() -> {
                         require(Phase.AUTHENTICATING);
                         phase = Phase.LOGIN;
-                        watch(session.sendAndEnableEncryption(answer, secret));
+                        pendingEncryption = exchange.encryption();
+                        watch(session.send(answer));
                     });
             });
         } catch (GeneralSecurityException invalid) {

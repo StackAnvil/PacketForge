@@ -34,7 +34,8 @@ public final class StatusCodecs {
                     return new ServerStatus.Favicon(Base64.getDecoder()
                             .decode(encoded.substring(ICON_PREFIX.length()).replace("\n", "")));
                 }),
-                optional(object, "enforcesSecureChat", StatusCodecs::bool).orElse(false));
+                optional(object, "enforcesSecureChat", StatusCodecs::bool).orElse(false),
+                optional(object, "contact", StatusCodecs::string));
     }
 
     private static ServerStatus.Players players(JsonElement value) {
@@ -82,6 +83,7 @@ public final class StatusCodecs {
         value.favicon()
                 .ifPresent(v -> json.addProperty(
                         "favicon", ICON_PREFIX + Base64.getEncoder().encodeToString(v.iconBytes())));
+        value.contact().ifPresent(contact -> json.addProperty("contact", contact));
         if (value.enforcesSecureChat()) json.addProperty("enforcesSecureChat", true);
         return json;
     }

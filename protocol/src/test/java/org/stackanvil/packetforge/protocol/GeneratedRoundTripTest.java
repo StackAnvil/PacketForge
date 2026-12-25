@@ -68,8 +68,8 @@ class GeneratedRoundTripTest {
             assertNotNull(stream);
             try (var reader = new InputStreamReader(stream, java.nio.charset.StandardCharsets.UTF_8)) {
                 var report = JsonParser.parseReader(reader).getAsJsonObject();
-                assertEquals(260, report.get("totalRegistrations").getAsInt());
-                assertEquals(260, report.get("generatedRegistrations").getAsInt());
+                assertEquals(264, report.get("totalRegistrations").getAsInt());
+                assertEquals(264, report.get("generatedRegistrations").getAsInt());
                 assertEquals(0, report.getAsJsonObject("registryGaps").size(), "Unresolved registry payloads");
                 for (var model : report.getAsJsonArray("models")) {
                     var object = model.getAsJsonObject();
@@ -161,13 +161,16 @@ class GeneratedRoundTripTest {
     }
 
     private static final class Keys {
-        static final java.security.PublicKey PUBLIC;
+        static final java.security.PublicKey PUBLIC, XDH;
 
         static {
             try {
                 var generator = java.security.KeyPairGenerator.getInstance("RSA");
                 generator.initialize(1024);
                 PUBLIC = generator.generateKeyPair().getPublic();
+                XDH = java.security.KeyPairGenerator.getInstance("X25519")
+                        .generateKeyPair()
+                        .getPublic();
             } catch (java.security.GeneralSecurityException e) {
                 throw new ExceptionInInitializerError(e);
             }
@@ -245,6 +248,12 @@ class GeneratedRoundTripTest {
             Type[] arguments = parameterized.getActualTypeArguments();
             List<String> innerShapes = innerShapes(shape);
             String inner = innerShapes.isEmpty() ? "" : innerShapes.getFirst();
+            if (parameterized.getRawType() == NumericBounds.class) {
+                Object value = sample(arguments[0], inner, variant, models);
+                return new NumericBounds<>(
+                        variant == 0 ? Optional.empty() : Optional.of(value),
+                        variant == 1 ? Optional.empty() : Optional.of(value));
+            }
             if (parameterized.getRawType() == Optional.class)
                 return variant == 0 ? Optional.empty() : Optional.of(sample(arguments[0], inner, variant, models));
             if (parameterized.getRawType() == List.class) {
@@ -289,7 +298,7 @@ class GeneratedRoundTripTest {
                     : new ItemStack(1 + variant, 1, (ComponentPatch) sample(ComponentPatch.class, "", variant, models));
         if (clazz == ProfileProperty.class)
             return new ProfileProperty("property" + variant, "sample" + variant, variant == 0 ? null : "signature");
-        if (clazz == java.security.PublicKey.class) return Keys.PUBLIC;
+        if (clazz == java.security.PublicKey.class) return shape.equals("X509_XDH_PUBLIC_KEY") ? Keys.XDH : Keys.PUBLIC;
         if (clazz == NbtTag.class && shape.contains("TypeBase#CustomDataPredicate.CODEC"))
             return new NbtTag.StringValue("{}");
         if (clazz == NbtTag.class && shape.contains("TypeBase#"))
@@ -297,6 +306,7 @@ class GeneratedRoundTripTest {
                     ? new NbtTag.ListValue((byte) 0, List.of())
                     : new NbtTag.Compound(Map.of());
         if (clazz == NbtTag.class && shape.contains("DataComponents#")) {
+            if (shape.endsWith("DispenseBehavior.CODEC")) return new NbtTag.ListValue((byte) 0, List.of());
             if (shape.endsWith("Recipe.KEY_CODEC.listOf()"))
                 return new NbtTag.ListValue((byte) 8, List.of(new NbtTag.StringValue("minecraft:sample")));
             if (shape.endsWith("SeededContainerLoot.CODEC"))
@@ -330,6 +340,8 @@ class GeneratedRoundTripTest {
         if (clazz == byte.class || clazz == Byte.class) return (byte) variant;
         if (clazz == short.class || clazz == Short.class) return (short) variant;
         if (clazz == boolean.class || clazz == Boolean.class) return variant != 0;
+        if (clazz == byte[].class && shape.startsWith("fixedBytes:"))
+            return new byte[Integer.parseInt(shape.substring(11))];
         if (clazz == byte[].class) return variant == 0 ? new byte[0] : new byte[] {1, -1};
         if (clazz == int[].class) return variant == 0 ? new int[0] : new int[] {variant, -variant};
         if (clazz == long[].class) return variant == 0 ? new long[0] : new long[] {variant, Long.MIN_VALUE};

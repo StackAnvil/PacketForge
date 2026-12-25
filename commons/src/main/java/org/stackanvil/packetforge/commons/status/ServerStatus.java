@@ -9,12 +9,23 @@ public record ServerStatus(
         Optional<Players> players,
         Optional<Version> version,
         Optional<Favicon> favicon,
-        boolean enforcesSecureChat) {
+        boolean enforcesSecureChat,
+        Optional<String> contact) {
+    public ServerStatus(
+            Component description,
+            Optional<Players> players,
+            Optional<Version> version,
+            Optional<Favicon> favicon,
+            boolean enforcesSecureChat) {
+        this(description, players, version, favicon, enforcesSecureChat, Optional.empty());
+    }
+
     public ServerStatus {
         Objects.requireNonNull(description);
         Objects.requireNonNull(players);
         Objects.requireNonNull(version);
         Objects.requireNonNull(favicon);
+        Objects.requireNonNull(contact);
     }
 
     public ServerStatus(Component description) {

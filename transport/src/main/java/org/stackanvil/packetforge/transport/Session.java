@@ -15,6 +15,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import javax.crypto.SecretKey;
+import javax.crypto.spec.IvParameterSpec;
 import org.stackanvil.packetforge.commons.Packet;
 import org.stackanvil.packetforge.commons.PacketRegistry;
 import org.stackanvil.packetforge.commons.PacketRegistry.Key;
@@ -132,7 +133,35 @@ public final class Session implements AutoCloseable {
         return sendPacket(null, packet, () -> settings.threshold = Math.max(-1, threshold));
     }
 
-    /** Writes the key response in plaintext, then enables AES/CFB8 for subsequent stream bytes. */
+    public record Encryption(
+            SecretKey inbound, IvParameterSpec inboundIv, SecretKey outbound, IvParameterSpec outboundIv) {}
+
+    /** Apply negotiated options only after the acknowledgement has traversed the old pipeline. */
+    public CompletableFuture<Void> acknowledgeOptions(
+            Packet packet, Encryption encryption, Integer threshold, State next) {
+        Objects.requireNonNull(packet);
+        Objects.requireNonNull(next);
+        if (threshold != null && threshold < 0) throw new IllegalArgumentException("Invalid compression threshold");
+        return command(result -> {
+            requireOpen();
+            var ciphers = encryption == null ? null : settings.prepare(encryption);
+            write(
+                    null,
+                    packet,
+                    () -> {
+                        if (ciphers != null) settings.ciphers = ciphers;
+                        if (threshold != null) settings.threshold = threshold;
+                        changeStates(next, next);
+                    },
+                    result);
+        });
+    }
+
+    public CompletableFuture<Void> enableEncryption(Encryption encryption) {
+        return execute(() -> settings.ciphers = settings.prepare(encryption));
+    }
+
+    /** Writes a packet, then enables AES/CFB8 with one shared key and IV for both directions. */
     public CompletableFuture<Void> sendAndEnableEncryption(Packet packet, SecretKey key) {
         Objects.requireNonNull(packet);
         Objects.requireNonNull(key);

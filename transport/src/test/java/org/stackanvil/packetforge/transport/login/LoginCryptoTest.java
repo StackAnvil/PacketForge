@@ -2,80 +2,76 @@ package org.stackanvil.packetforge.transport.login;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-import java.math.BigInteger;
 import java.net.URL;
 import java.net.URLClassLoader;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.GeneralSecurityException;
-import java.security.Key;
 import java.security.PublicKey;
 import java.util.ArrayList;
-import javax.crypto.SecretKey;
-import javax.crypto.spec.SecretKeySpec;
 import org.junit.jupiter.api.Test;
-import org.stackanvil.packetforge.protocol.packet.login.ServerboundKeyPacket;
 
 class LoginCryptoTest {
     @Test
     void keyExchangeAgreesWithVanilla() throws Exception {
-        var keys = LoginCrypto.generateKeyPair();
-        var secret = LoginCrypto.generateSecretKey();
-        byte[] challenge = {1, 3, 5, 7};
-        var answer = LoginCrypto.keyResponse(keys.getPublic(), secret, challenge);
-        assertArrayEquals(
-                secret.getEncoded(),
-                LoginCrypto.sharedSecret(keys.getPrivate(), answer, challenge).getEncoded());
-        assertEquals(keys.getPublic(), LoginCrypto.publicKey(keys.getPublic().getEncoded()));
+        var server = LoginCrypto.generateKeyPair();
+        var client = LoginCrypto.generateKeyPair();
+        int version = org.stackanvil.packetforge.protocol.GeneratedProtocol.PROTOCOL_VERSION;
         try (var vanilla = vanilla()) {
-            var crypt = vanilla.loadClass("net.minecraft.util.Crypt");
-            byte[] nativeSecret = (byte[]) crypt.getMethod("decryptUsingKey", Key.class, byte[].class)
-                    .invoke(null, keys.getPrivate(), answer.keybytes());
-            byte[] nativeChallenge = (byte[]) crypt.getMethod("decryptUsingKey", Key.class, byte[].class)
-                    .invoke(null, keys.getPrivate(), answer.encryptedChallenge());
-            assertArrayEquals(secret.getEncoded(), nativeSecret);
-            assertArrayEquals(challenge, nativeChallenge);
-            var encrypt = crypt.getMethod("encryptUsingKey", Key.class, byte[].class);
-            byte[] encryptedSecret = (byte[]) encrypt.invoke(null, keys.getPublic(), secret.getEncoded());
-            byte[] encryptedChallenge = (byte[]) encrypt.invoke(null, keys.getPublic(), challenge);
-            assertArrayEquals(
-                    secret.getEncoded(),
-                    LoginCrypto.sharedSecret(
-                                    keys.getPrivate(),
-                                    new ServerboundKeyPacket(encryptedSecret, encryptedChallenge),
-                                    challenge)
-                            .getEncoded());
-            for (String server : new String[] {"", "server", "negative", "café", "😀"}) {
-                byte[] nativeHash =
-                        (byte[]) crypt.getMethod("digestData", String.class, PublicKey.class, SecretKey.class)
-                                .invoke(null, server, keys.getPublic(), secret);
+            String pkg = "net.minecraft.util.crypto.";
+            var common = vanilla.loadClass(pkg + "SessionCommonInfo");
+            var peer = vanilla.loadClass(pkg + "PublicPeerInfo");
+            var side = vanilla.loadClass(pkg + "SessionKeyExchange$Side");
+            var exchange = vanilla.loadClass(pkg + "SessionKeyExchange");
+            for (boolean auth : new boolean[] {false, true}) {
+                long salt = auth ? Long.MIN_VALUE : 1234L;
+                var ours = LoginCrypto.exchange(client, server.getPublic(), false, salt, auth, "server", "Player");
+                var other = LoginCrypto.exchange(server, client.getPublic(), true, salt, auth, "server", "Player");
+                var info = common.getConstructor(int.class, long.class, boolean.class)
+                        .newInstance(version, salt, auth);
+                var nativeExchange = exchange.getConstructor(common, side, String.class, java.security.KeyPair.class)
+                        .newInstance(info, side.getField("A").get(null), "server", server);
+                var nativeClient =
+                        peer.getConstructor(PublicKey.class, String.class).newInstance(client.getPublic(), "Player");
+                var keys = exchange.getMethod("createSessionKeys", peer).invoke(nativeExchange, nativeClient);
                 assertEquals(
-                        new BigInteger(nativeHash).toString(16),
-                        LoginCrypto.serverHash(server, keys.getPublic(), secret));
+                        keys.getClass()
+                                .getMethod("computeKeysAuthenticationDigest")
+                                .invoke(keys),
+                        ours.authenticationDigest());
+                assertArrayEquals(
+                        (byte[]) keys.getClass()
+                                .getMethod("computeIntegrityDigest")
+                                .invoke(keys),
+                        ours.signature());
+                assertArrayEquals(ours.signature(), other.signature());
+                assertEquals(
+                        keys.getClass().getMethod("streamAToB").invoke(keys),
+                        ours.encryption().inbound());
+                assertEquals(
+                        keys.getClass().getMethod("streamBToA").invoke(keys),
+                        ours.encryption().outbound());
+                var generator = vanilla.loadClass(pkg + "StreamCryptoUtils$IVGenerator");
+                var ivs = generator.getConstructor(byte[].class).newInstance((Object) ours.signature());
+                var generate = generator.getMethod("generate");
+                assertArrayEquals(
+                        ((javax.crypto.spec.IvParameterSpec) generate.invoke(ivs)).getIV(),
+                        ours.encryption().inboundIv().getIV());
+                assertArrayEquals(
+                        ((javax.crypto.spec.IvParameterSpec) generate.invoke(ivs)).getIV(),
+                        ours.encryption().outboundIv().getIV());
             }
         }
     }
 
     @Test
-    void invalidChallengesCiphertextAndKeyLengthsAreRejected() throws Exception {
-        var keys = LoginCrypto.generateKeyPair();
-        var secret = LoginCrypto.generateSecretKey();
-        var answer = LoginCrypto.keyResponse(keys.getPublic(), secret, new byte[] {1, 2});
+    void rejectsWrongCurve() throws Exception {
+        var other = java.security.KeyPairGenerator.getInstance("X448").generateKeyPair();
         assertThrows(
                 GeneralSecurityException.class,
-                () -> LoginCrypto.sharedSecret(keys.getPrivate(), answer, new byte[] {2, 1}));
-        assertThrows(
-                GeneralSecurityException.class,
-                () -> LoginCrypto.sharedSecret(
-                        keys.getPrivate(),
-                        new ServerboundKeyPacket(new byte[] {1}, answer.encryptedChallenge()),
-                        new byte[] {1, 2}));
-        var wrongLength =
-                LoginCrypto.keyResponse(keys.getPublic(), new SecretKeySpec(new byte[24], "AES"), new byte[] {1, 2});
-        assertThrows(
-                GeneralSecurityException.class,
-                () -> LoginCrypto.sharedSecret(keys.getPrivate(), wrongLength, new byte[] {1, 2}));
-        assertThrows(GeneralSecurityException.class, () -> LoginCrypto.publicKey(new byte[] {1, 2}));
+                () -> LoginCrypto.exchange(
+                        LoginCrypto.generateKeyPair(), other.getPublic(), false, 0, true, "server", "Player"));
+        assertThrows(IllegalArgumentException.class, () -> ServerLogin.encrypted(other));
     }
 
     @Test

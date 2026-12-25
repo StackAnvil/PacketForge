@@ -167,6 +167,18 @@ final class StaticCodecResolver {
                 && build.getNameAsString().equals("build")
                 && build.getArguments().isEmpty())
             return componentCodec(target.child(build.getScope().orElseThrow()));
+        if (method.equals("streamCodec")
+                && target.expression() instanceof MethodCallExpr call
+                && call.getScope().isPresent()
+                && Set.of("singletonType", "codecWithValidation").contains(call.getNameAsString())) {
+            var owner = analyzer.index.source(
+                    analyzer.index.resolve(call.getScope().get().toString(), target.source()));
+            var created = invokeMethod(
+                    owner,
+                    call.getNameAsString(),
+                    call.getArguments().stream().map(target::child).toList());
+            return member(created, method);
+        }
         Value object = object(receiver);
         if (object.source().declaration() instanceof RecordDeclaration record
                 && record.getParameters().stream()
@@ -294,7 +306,12 @@ final class StaticCodecResolver {
                     variables.put(
                             variable.getNameAsString(),
                             new Value(
-                                    variable.getInitializer().orElseThrow(), source, new HashMap<>(variables), locals));
+                                    variable.getInitializer()
+                                            .orElseThrow(
+                                                    () -> new Unsupported("Uninitialized codec variable: " + variable)),
+                                    source,
+                                    new HashMap<>(variables),
+                                    locals));
             else if (statement instanceof ReturnStmt returned)
                 return new Value(returned.getExpression().orElseThrow(), source, variables, locals);
             else
@@ -395,6 +412,18 @@ final class StaticCodecResolver {
         }
         if (!(expression instanceof MethodCallExpr call)) return analyzer.codec(expression, value.source());
         String scope = call.getScope().map(Object::toString).orElse(""), method = call.getNameAsString();
+        if (value.source().name().endsWith(".ValidatableArgument")
+                && scope.equals("StreamCodec")
+                && method.equals("composite")
+                && call.getArguments().size() == 3
+                && AstPattern.expression(
+                                "StreamCodec.composite(LootContextParamSets.STREAM_CODEC, $arg -> $arg.contextKeySet(), $factory)")
+                        .match(call)
+                        .isPresent()
+                && call.getArgument(2) instanceof NameExpr factory
+                && value.variables().containsKey(factory.getNameAsString())
+                && value.variables().get(factory.getNameAsString()).expression() instanceof MethodReferenceExpr)
+            return codec(value.child(call.getArgument(0)));
         if (scope.equals("Objects")
                 && method.equals("requireNonNull")
                 && call.getArguments().size() == 1) return codec(value.child(call.getArgument(0)));

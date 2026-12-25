@@ -98,7 +98,7 @@ class AdventureApiTest {
                     }
                 }
             }
-            assertEquals(46, count);
+            assertEquals(47, count);
         }
     }
 }

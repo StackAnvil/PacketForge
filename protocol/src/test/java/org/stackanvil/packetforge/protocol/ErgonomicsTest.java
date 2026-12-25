@@ -30,7 +30,7 @@ class ErgonomicsTest {
         roundTrip(ParticleTypesPayload.CODEC, dust);
         var packet = new ClientboundCustomPayloadConfigPacket(ClientboundCustomPayloadConfig.brand("PacketForge"));
         roundTrip(ClientboundCustomPayloadConfigPacket.CODEC, packet);
-        roundTrip(ArgumentTypeInfosPayload.CODEC, ArgumentTypeInfosPayload.brigadierBool());
+        roundTrip(SerializableArgumentTypesPayload.CODEC, SerializableArgumentTypesPayload.bool());
         roundTrip(EntityDataSerializersPayload.CODEC, EntityDataSerializersPayload.intValue(123));
     }
 
@@ -96,7 +96,7 @@ class ErgonomicsTest {
                 cases++;
             }
         }
-        assertEquals(467, cases);
+        assertEquals(475, cases);
     }
 
     @Test

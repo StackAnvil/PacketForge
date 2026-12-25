@@ -27,7 +27,7 @@ public final class Main {
             if (options.put(args[i], args[++i]) != null)
                 throw new IllegalArgumentException("Duplicate option: " + args[i - 1]);
         }
-        String version = options.getOrDefault("--version", "26.3");
+        String version = options.getOrDefault("--version", "26.4");
         if (!version.matches("[A-Za-z0-9._-]+") || version.equals(".") || version.equals(".."))
             throw new IllegalArgumentException("Invalid version ID");
         Path output = Path.of(options.getOrDefault("--output", "build/generated"))

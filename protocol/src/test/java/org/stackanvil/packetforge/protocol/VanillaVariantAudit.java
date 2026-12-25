@@ -14,7 +14,8 @@ import org.stackanvil.packetforge.commons.*;
 import org.stackanvil.packetforge.protocol.packet.game.ServerboundCommandSuggestionChatOnlyPacket;
 import org.stackanvil.packetforge.protocol.packet.game.ServerboundCommandSuggestionPacket;
 import org.stackanvil.packetforge.protocol.packet.game.ServerboundSetCreativeModeSlotPacket;
-import org.stackanvil.packetforge.protocol.payload.ArgumentTypeInfosPayload;
+import org.stackanvil.packetforge.protocol.payload.SerializableArgumentTypesPayload;
+import org.stackanvil.packetforge.protocol.payload.SerializableSuggestionTypesPayload;
 
 /** Differential checks for context policies, command layouts, and intentionally discarded data. */
 final class VanillaVariantAudit {
@@ -78,24 +79,37 @@ final class VanillaVariantAudit {
                 (PacketCodec<Object>) Class.forName(name).getField("CODEC").get(null);
         Object source = source(models.get(name));
         var trees = java.util.List.of(
-                java.util.List.<CommandNode<ArgumentTypeInfosPayload>>of(),
-                java.util.List.of(new CommandNode<ArgumentTypeInfosPayload>(0, new int[] {-1, 9}, 0, null)),
+                java.util.List.<CommandNode<SerializableArgumentTypesPayload, SerializableSuggestionTypesPayload>>of(),
+                java.util.List.of(new CommandNode<SerializableArgumentTypesPayload, SerializableSuggestionTypesPayload>(
+                        0, new int[] {-1, 9}, 0, null)),
                 java.util.List.of(
-                        new CommandNode<ArgumentTypeInfosPayload>(0, new int[] {1}, 0, null),
-                        new CommandNode<ArgumentTypeInfosPayload>(8, new int[0], 0, null)),
-                java.util.List.of(new CommandNode<ArgumentTypeInfosPayload>(0, new int[] {0}, 0, null)),
-                java.util.List.of(new CommandNode<ArgumentTypeInfosPayload>(8, new int[0], 0, null)),
+                        new CommandNode<SerializableArgumentTypesPayload, SerializableSuggestionTypesPayload>(
+                                0, new int[] {1}, 0, null),
+                        new CommandNode<SerializableArgumentTypesPayload, SerializableSuggestionTypesPayload>(
+                                8, new int[0], 0, null)),
+                java.util.List.of(new CommandNode<SerializableArgumentTypesPayload, SerializableSuggestionTypesPayload>(
+                        0, new int[] {0}, 0, null)),
+                java.util.List.of(new CommandNode<SerializableArgumentTypesPayload, SerializableSuggestionTypesPayload>(
+                        8, new int[0], 0, null)),
                 java.util.List.of(
-                        new CommandNode<ArgumentTypeInfosPayload>(0, new int[] {1}, 0, null),
-                        new CommandNode<ArgumentTypeInfosPayload>(0, new int[] {0}, 0, null)),
+                        new CommandNode<SerializableArgumentTypesPayload, SerializableSuggestionTypesPayload>(
+                                0, new int[] {1}, 0, null),
+                        new CommandNode<SerializableArgumentTypesPayload, SerializableSuggestionTypesPayload>(
+                                0, new int[] {0}, 0, null)),
                 java.util.List.of(
-                        new CommandNode<ArgumentTypeInfosPayload>(8, new int[0], 1, null),
-                        new CommandNode<ArgumentTypeInfosPayload>(8, new int[0], 0, null)));
+                        new CommandNode<SerializableArgumentTypesPayload, SerializableSuggestionTypesPayload>(
+                                8, new int[0], 1, null),
+                        new CommandNode<SerializableArgumentTypesPayload, SerializableSuggestionTypesPayload>(
+                                8, new int[0], 0, null)));
         for (int index = 0; index < trees.size(); index++) {
             ByteBuf buffer = Unpooled.buffer();
             byte[] bytes;
             try {
-                WireCodecs.list(CommandTreeCodecs.<ArgumentTypeInfosPayload>node(Map.of()), Integer.MAX_VALUE)
+                WireCodecs.list(
+                                CommandTreeCodecs.node(
+                                        SerializableArgumentTypesPayload.CODEC,
+                                        SerializableSuggestionTypesPayload.CODEC),
+                                Integer.MAX_VALUE)
                         .encode(buffer, trees.get(index));
                 WireCodecs.VAR_INT.encode(buffer, -1);
                 bytes = new byte[buffer.readableBytes()];
@@ -121,7 +135,7 @@ final class VanillaVariantAudit {
                 input.release();
             }
         }
-        for (int id : new int[] {-1, 62, 1000000})
+        for (int id : new int[] {-1, 63, 1000000})
             for (int flags : new int[] {2, 18}) {
                 ByteBuf buffer = Unpooled.buffer();
                 byte[] bytes;
@@ -137,12 +151,8 @@ final class VanillaVariantAudit {
                 }
                 ByteBuf input = Unpooled.wrappedBuffer(bytes);
                 try {
-                    Object value = generated.decode(input);
-                    assertFalse(input.isReadable());
-                    assertArrayEquals(
-                            sourceEncode(source, sourceDecode(source, bytes)),
-                            body(generated, value),
-                            "Unknown argument IDs produce an absent stub without consuming suggestions");
+                    assertThrows(RuntimeException.class, () -> generated.decode(input));
+                    assertThrows(java.lang.reflect.InvocationTargetException.class, () -> sourceDecode(source, bytes));
                     compared++;
                 } finally {
                     input.release();
@@ -174,7 +184,12 @@ final class VanillaVariantAudit {
         for (var entry : table.getAsJsonArray("cases")) {
             var branch = entry.getAsJsonObject();
             String name = branch.get("name").getAsString();
-            if (!java.util.Set.of("brigadier:float", "brigadier:double", "brigadier:integer", "brigadier:long")
+            if (!java.util.Set.of(
+                            "minecraft:float",
+                            "minecraft:double",
+                            "minecraft:integer",
+                            "minecraft:long",
+                            "minecraft:time")
                     .contains(name)) continue;
             var schema = branch.getAsJsonObject("value");
             Class<?> generatedType = Class.forName(schema.get("type").getAsString());
@@ -184,14 +199,7 @@ final class VanillaVariantAudit {
             Object source = loader.loadClass("net.minecraft.core.Registry")
                     .getMethod("byId", int.class)
                     .invoke(registry, branch.get("key").getAsInt());
-            var reader = java.util.Arrays.stream(source.getClass().getMethods())
-                    .filter(m -> m.getName().equals("deserializeFromNetwork") && !m.isBridge())
-                    .findFirst()
-                    .orElseThrow();
-            var writer = java.util.Arrays.stream(source.getClass().getMethods())
-                    .filter(m -> m.getName().equals("serializeToNetwork") && !m.isBridge())
-                    .findFirst()
-                    .orElseThrow();
+            Object codec = source.getClass().getMethod("streamCodec").invoke(source);
             for (int flags = 0; flags < 256; flags++) {
                 ByteBuf bytes = Unpooled.buffer();
                 byte[] body;
@@ -200,11 +208,11 @@ final class VanillaVariantAudit {
                     for (int bit : new int[] {1, 2})
                         if ((flags & bit) != 0) {
                             switch (name) {
-                                case "brigadier:float" -> bytes.writeFloat(bit == 1 ? -12.5f : Float.POSITIVE_INFINITY);
-                                case "brigadier:double" -> bytes.writeDouble(bit == 1 ? Double.NaN : 123.75);
-                                case "brigadier:integer" ->
+                                case "minecraft:float" -> bytes.writeFloat(bit == 1 ? -12.5f : Float.POSITIVE_INFINITY);
+                                case "minecraft:double" -> bytes.writeDouble(bit == 1 ? Double.NaN : 123.75);
+                                case "minecraft:integer", "minecraft:time" ->
                                     bytes.writeInt(bit == 1 ? Integer.MIN_VALUE + 1 : Integer.MAX_VALUE - 1);
-                                case "brigadier:long" ->
+                                case "minecraft:long" ->
                                     bytes.writeLong(bit == 1 ? Long.MIN_VALUE + 1 : Long.MAX_VALUE - 1);
                             }
                         }
@@ -228,9 +236,9 @@ final class VanillaVariantAudit {
                                         .invoke(null, (Object) body),
                         sourceOutput = unpooled.getMethod("buffer").invoke(null);
                 try {
-                    Object value = reader.invoke(source, input(sourceInput));
+                    Object value = decode.invoke(codec, input(sourceInput));
                     assertEquals(0, byteBuf.getMethod("readableBytes").invoke(sourceInput));
-                    writer.invoke(source, value, input(sourceOutput));
+                    encode.invoke(codec, input(sourceOutput), value);
                     byte[] actual =
                             new byte[(int) byteBuf.getMethod("readableBytes").invoke(sourceOutput)];
                     byteBuf.getMethod("readBytes", byte[].class).invoke(sourceOutput, (Object) actual);

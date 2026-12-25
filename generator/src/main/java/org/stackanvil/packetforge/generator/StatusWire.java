@@ -97,7 +97,9 @@ final class StatusWire {
                                 "enforcesSecureChat",
                                 "com.mojang.serialization.Codec.BOOL",
                                 "lenientOptionalFieldOf",
-                                "false")));
+                                "false"),
+                        new Property(
+                                "contact", "com.mojang.serialization.Codec.STRING", "lenientOptionalFieldOf", "")));
         record(
                 index,
                 STATUS + ".Players",

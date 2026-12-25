@@ -39,10 +39,33 @@ final class CustomPayloadAnalyzer {
                 && make.getNameAsString().equals("make")
                 && make.getArguments().size() == 2) {
             if (!(make.getArgument(1) instanceof LambdaExpr initializer)
-                    || !(initializer.getBody() instanceof BlockStmt block)
-                    || !block.getStatements().isEmpty())
+                    || initializer.getParameters().size() != 1)
                 throw new Unsupported("Custom payload table initializer changes its entries");
             declared = make.getArgument(0);
+            if (declared instanceof ObjectCreationExpr list
+                    && list.getType().getNameAsString().equals("ArrayList")
+                    && list.getArguments().isEmpty()
+                    && list.getAnonymousClassBody().isEmpty()) {
+                var entries = new MethodCallExpr(new NameExpr("List"), "of");
+                var statements = initializer.getBody() instanceof BlockStmt block
+                        ? block.getStatements()
+                        : List.of(initializer.getBody());
+                for (var statement : statements) {
+                    if (!(statement instanceof ExpressionStmt expression)
+                            || !(expression.getExpression() instanceof MethodCallExpr add)
+                            || !add.getNameAsString().equals("add")
+                            || add.getArguments().size() != 1
+                            || !add.getScope()
+                                    .map(Object::toString)
+                                    .orElse("")
+                                    .equals(initializer.getParameter(0).getNameAsString()))
+                        throw new Unsupported("Dynamic custom payload table");
+                    entries.addArgument(add.getArgument(0).clone());
+                }
+                declared = entries;
+            } else if (!(initializer.getBody() instanceof BlockStmt block)
+                    || !block.getStatements().isEmpty())
+                throw new Unsupported("Custom payload table initializer changes its entries");
         }
         List<Expression> entries;
         if (declared instanceof MethodCallExpr list

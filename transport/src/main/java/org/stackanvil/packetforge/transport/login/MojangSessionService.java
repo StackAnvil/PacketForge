@@ -21,7 +21,7 @@ import java.util.concurrent.CompletionException;
 import org.stackanvil.packetforge.commons.ProfileProperty;
 import org.stackanvil.packetforge.protocol.type.external.com.mojang.authlib.GameProfile;
 
-/** Asynchronous Minecraft session authentication using the 26.3 discovery service. */
+/** Asynchronous Minecraft session authentication using the discovery service. */
 public final class MojangSessionService implements ServerAuthenticator, AutoCloseable {
     private static final URI DISCOVERY = URI.create("https://discovery.minecraftservices.com/minecraft/client");
     private static final Duration TIMEOUT = Duration.ofSeconds(5);

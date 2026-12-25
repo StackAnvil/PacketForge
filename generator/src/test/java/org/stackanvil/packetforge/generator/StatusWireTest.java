@@ -25,13 +25,14 @@ class StatusWireTest {
         import net.minecraft.network.chat.ComponentSerialization;
         import net.minecraft.network.chat.CommonComponents;
         import net.minecraft.server.players.NameAndId;
-        record ServerStatus(Component description, Optional<Players> players, Optional<Version> version, Optional<Favicon> favicon, boolean enforcesSecureChat) {
+        record ServerStatus(Component description, Optional<Players> players, Optional<Version> version, Optional<Favicon> favicon, boolean enforcesSecureChat, Optional<String> contact) {
             static Object CODEC = RecordCodecBuilder.create(builder -> builder.group(
                 ComponentSerialization.CODEC.lenientOptionalFieldOf("description", CommonComponents.EMPTY).forGetter(ServerStatus::description),
                 Players.CODEC.lenientOptionalFieldOf("players").forGetter(ServerStatus::players),
                 Version.CODEC.lenientOptionalFieldOf("version").forGetter(ServerStatus::version),
                 Favicon.CODEC.lenientOptionalFieldOf("favicon").forGetter(ServerStatus::favicon),
-                Codec.BOOL.lenientOptionalFieldOf("enforcesSecureChat", false).forGetter(ServerStatus::enforcesSecureChat)
+                Codec.BOOL.lenientOptionalFieldOf("enforcesSecureChat", false).forGetter(ServerStatus::enforcesSecureChat),
+                Codec.STRING.lenientOptionalFieldOf("contact").forGetter(ServerStatus::contact)
             ).apply(builder, ServerStatus::new));
             record Players(int max, int online, List<NameAndId> sample) {
                 static Object CODEC = RecordCodecBuilder.create(b -> b.group(

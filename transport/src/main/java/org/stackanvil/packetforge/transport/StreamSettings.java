@@ -18,12 +18,18 @@ final class StreamSettings {
         if (ciphers != null) throw new IllegalStateException("Encryption is already enabled");
         if (!"AES".equalsIgnoreCase(key.getAlgorithm()) || key.getEncoded() == null || key.getEncoded().length != 16)
             throw new IllegalArgumentException("Minecraft encryption requires a 16-byte AES key");
+        var iv = new IvParameterSpec(key.getEncoded());
+        return prepare(new Session.Encryption(key, iv, key, iv));
+    }
+
+    Ciphers prepare(Session.Encryption keys) {
+        if (ciphers != null) throw new IllegalStateException("Encryption is already enabled");
         try {
             Cipher decrypt = Cipher.getInstance("AES/CFB8/NoPadding");
             Cipher encrypt = Cipher.getInstance("AES/CFB8/NoPadding");
-            var iv = new IvParameterSpec(key.getEncoded());
-            decrypt.init(Cipher.DECRYPT_MODE, key, iv);
-            encrypt.init(Cipher.ENCRYPT_MODE, key, iv);
+
+            decrypt.init(Cipher.DECRYPT_MODE, keys.inbound(), keys.inboundIv());
+            encrypt.init(Cipher.ENCRYPT_MODE, keys.outbound(), keys.outboundIv());
             return new Ciphers(decrypt, encrypt);
         } catch (GeneralSecurityException invalid) {
             throw new IllegalArgumentException("Cannot initialize Minecraft encryption", invalid);

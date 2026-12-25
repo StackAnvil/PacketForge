@@ -4,7 +4,7 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 
-/** Authorizes a selected profile to join the server identified by its signed SHA-1 hash. Return without blocking. */
+/** Authorizes a selected profile to join the server using the session authentication digest. Return without blocking. */
 @FunctionalInterface
 public interface ClientAuthenticator {
     CompletionStage<Void> joinServer(UUID profileId, String serverHash);

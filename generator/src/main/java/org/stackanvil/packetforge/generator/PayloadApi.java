@@ -44,6 +44,7 @@ final class PayloadApi {
                                 : branch.key().startsWith("right:") ? "right_" : "")
                         + (table.key().shape().startsWith("enum:") ? branch.key() : branch.name())
                                 .replaceFirst("^minecraft:", ""));
+                if (local.equals(boxed(table.key().type()))) local += "Value";
                 if (!cases.add(local) || table.fallback() != null && local.equals("Unknown"))
                     throw new Unsupported("Payload case names collide: " + name + "." + local);
                 names.put(branch.key(), name + "." + local);
@@ -132,6 +133,8 @@ final class PayloadApi {
         if (dispatches.isEmpty()) return wire;
         var javaType = parser.parseType(wire.type()).getResult().orElseThrow();
         var candidates = javaType.findAll(ClassOrInterfaceType.class).stream()
+                .filter(t -> !t.getNameAsString().equals("CommandNode")
+                        || t.getTypeArguments().isEmpty())
                 .filter(t -> Set.of(
                                 COMMONS + "Variant",
                                 COMMONS + "MetadataEntry",
@@ -147,7 +150,7 @@ final class PayloadApi {
             String replacement = switch (candidate.getNameAsString()) {
                 case "Variant" -> payload;
                 case "MetadataEntry" -> COMMONS + "MetadataEntry<" + payload + ">";
-                case "CommandNode" -> COMMONS + "CommandNode<" + payload + ">";
+                case "CommandNode" -> COMMONS + "CommandNode<" + payload + ", net.kyori.adventure.key.Key>";
                 case "ActionEntry" ->
                     COMMONS + "ActionEntry<" + tables.get(table).key().type() + ", " + payload + ">";
                 default -> throw new AssertionError(candidate);
