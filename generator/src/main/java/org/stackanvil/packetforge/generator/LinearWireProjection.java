@@ -17,51 +17,8 @@ final class LinearWireProjection {
     }
 
     List<Field> lower(Expression codec, SourceIndex.Source source) {
-        BlockStmt read, write;
-        String input, output;
-        if (codec instanceof ObjectCreationExpr created
-                && created.getAnonymousClassBody().isPresent()) {
-            var members = created.getAnonymousClassBody().get();
-            var reader = method(members, "decode", 1);
-            var writer = method(members, "encode", 2);
-            read = reader.getBody().orElseThrow(() -> new Unsupported("Projected reader has no body"));
-            write = writer.getBody().orElseThrow(() -> new Unsupported("Projected writer has no body"));
-            input = reader.getParameter(0).getNameAsString();
-            output = writer.getParameter(0).getNameAsString();
-        } else if (codec instanceof MethodCallExpr call
-                && call.getArguments().size() == 2
-                && Set.of("of", "codec", "ofMember").contains(call.getNameAsString())
-                && call.getArgument(0) instanceof MethodReferenceExpr writer
-                && call.getArgument(1) instanceof MethodReferenceExpr reader) {
-            var encoders = source.declaration().getMethodsByName(writer.getIdentifier()).stream()
-                    .filter(m -> m.getParameters().size() >= 1
-                            && buffer(m.getParameter(0).getTypeAsString()))
-                    .toList();
-            if (encoders.size() != 1) throw new Unsupported("Ambiguous wire-projection writer");
-            var encoder = encoders.getFirst();
-            write = encoder.getBody().orElseThrow(() -> new Unsupported("Projected writer has no body"));
-            output = encoder.getParameter(0).getNameAsString();
-            if (reader.getIdentifier().equals("new")) {
-                var constructors = source.declaration().getMembers().stream()
-                        .filter(m -> m instanceof ConstructorDeclaration c
-                                && c.getParameters().size() == 1
-                                && buffer(c.getParameter(0).getTypeAsString()))
-                        .map(m -> (ConstructorDeclaration) m)
-                        .toList();
-                if (constructors.size() != 1) throw new Unsupported("Ambiguous wire-projection constructor");
-                read = constructors.getFirst().getBody();
-                input = constructors.getFirst().getParameter(0).getNameAsString();
-            } else {
-                var readers = source.declaration().getMethodsByName(reader.getIdentifier()).stream()
-                        .filter(m -> m.getParameters().size() == 1
-                                && buffer(m.getParameter(0).getTypeAsString()))
-                        .toList();
-                if (readers.size() != 1) throw new Unsupported("Ambiguous wire-projection reader");
-                read = readers.getFirst().getBody().orElseThrow(() -> new Unsupported("Projected reader has no body"));
-                input = readers.getFirst().getParameter(0).getNameAsString();
-            }
-        } else throw new Unsupported("Not an independent linear wire projection");
-        return lowerBodies(read, write, input, output, source);
+        var methods = CodecMethods.resolve(codec, source);
+        return lowerBodies(methods.read(), methods.write(), methods.input(), methods.output(), source);
     }
 
     List<Field> lowerBodies(BlockStmt read, BlockStmt write, String input, String output, SourceIndex.Source source) {
@@ -175,20 +132,5 @@ final class LinearWireProjection {
     private boolean mentions(com.github.javaparser.ast.Node node, String name) {
         return node.findAll(NameExpr.class).stream()
                 .anyMatch(n -> n.getNameAsString().equals(name));
-    }
-
-    private MethodDeclaration method(List<BodyDeclaration<?>> members, String name, int parameters) {
-        var methods = members.stream()
-                .filter(m -> m instanceof MethodDeclaration d
-                        && d.getNameAsString().equals(name)
-                        && d.getParameters().size() == parameters)
-                .map(m -> (MethodDeclaration) m)
-                .toList();
-        if (methods.size() != 1) throw new Unsupported("Ambiguous projected codec method: " + name);
-        return methods.getFirst();
-    }
-
-    private boolean buffer(String type) {
-        return Set.of("ByteBuf", "FriendlyByteBuf", "RegistryFriendlyByteBuf").contains(type);
     }
 }

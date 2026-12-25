@@ -20,22 +20,9 @@ final class DelegatingCodecAnalyzer {
 
     Lowered lower(ObjectCreationExpr codec, SourceIndex.Source source) {
         var members = codec.getAnonymousClassBody().orElseThrow();
-        var readers = members.stream()
-                .filter(m ->
-                        m instanceof MethodDeclaration d && d.getNameAsString().equals("decode"))
-                .map(m -> (MethodDeclaration) m)
-                .toList();
-        var writers = members.stream()
-                .filter(m ->
-                        m instanceof MethodDeclaration d && d.getNameAsString().equals("encode"))
-                .map(m -> (MethodDeclaration) m)
-                .toList();
-        if (readers.size() != 1 || writers.size() != 1) throw new Unsupported("Not a forwarding stream codec");
-        var reader = readers.getFirst();
-        var writer = writers.getFirst();
+        var methods = CodecMethods.of(codec);
         String decodeFailure = "";
-        BlockStmt readBody = reader.getBody().orElseThrow(),
-                writeBody = writer.getBody().orElseThrow();
+        BlockStmt readBody = methods.read();
         if (readBody.getStatements().size() == 1
                 && readBody.getStatement(0) instanceof TryStmt attempt
                 && attempt.getFinallyBlock().isEmpty()
@@ -67,32 +54,12 @@ final class DelegatingCodecAnalyzer {
             decodeFailure = "SkipPacketDecoderException";
             readBody = attempt.getTryBlock();
         }
-        if (readBody.getStatements().size() != 1
-                || !(readBody.getStatement(0) instanceof ReturnStmt returned)
-                || !(returned.getExpression().orElse(null) instanceof MethodCallExpr decode)
-                || !decode.getNameAsString().equals("decode")
-                || decode.getArguments().size() != 1
-                || !decode.getArgument(0)
-                        .toString()
-                        .equals(reader.getParameter(0).getNameAsString())
-                || writeBody.getStatements().size() != 1
-                || !(writeBody.getStatement(0) instanceof ExpressionStmt expression)
-                || !(expression.getExpression() instanceof MethodCallExpr encode)
-                || !encode.getNameAsString().equals("encode")
-                || encode.getArguments().size() != 2
-                || !encode.getArgument(0)
-                        .toString()
-                        .equals(writer.getParameter(0).getNameAsString())
-                || !encode.getArgument(1)
-                        .toString()
-                        .equals(writer.getParameter(1).getNameAsString()))
-            throw new Unsupported("Codec has operations outside its delegate");
+        var decode = methods.decoder(readBody);
+        var encode = methods.encoder(methods.write());
         var resolver = new StaticCodecResolver(analyzer);
         var local = List.copyOf(members);
-        Wire read =
-                resolver.codec(new StaticCodecResolver.Value(decode.getScope().orElseThrow(), source, Map.of(), local));
-        Wire write =
-                resolver.codec(new StaticCodecResolver.Value(encode.getScope().orElseThrow(), source, Map.of(), local));
+        Wire read = resolver.codec(new StaticCodecResolver.Value(decode, source, Map.of(), local));
+        Wire write = resolver.codec(new StaticCodecResolver.Value(encode, source, Map.of(), local));
         if (!read.shape().startsWith("model:") || !write.shape().startsWith("model:"))
             throw new Unsupported("Forwarding codecs do not construct record layouts");
         var readModel = analyzer.models.get(read.shape().substring(6));

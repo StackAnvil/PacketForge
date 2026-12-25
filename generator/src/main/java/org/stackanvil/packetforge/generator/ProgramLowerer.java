@@ -1,6 +1,7 @@
 package org.stackanvil.packetforge.generator;
 
 import static org.stackanvil.packetforge.generator.Analyzer.*;
+import static org.stackanvil.packetforge.generator.CodecMethods.buffer;
 import static org.stackanvil.packetforge.generator.SourceIndex.Unsupported;
 
 import com.github.javaparser.StaticJavaParser;
@@ -37,90 +38,15 @@ final class ProgramLowerer {
         this.generatedName = generatedName;
     }
 
-    static boolean accepts(Expression codec) {
-        return codec instanceof ObjectCreationExpr anonymous
-                        && anonymous.getAnonymousClassBody().isPresent()
-                || codec instanceof MethodCallExpr call
-                        && Set.of("codec", "ofMember", "of").contains(call.getNameAsString())
-                        && call.getArguments().size() == 2
-                        && call.getArgument(0) instanceof MethodReferenceExpr
-                        && call.getArgument(1) instanceof MethodReferenceExpr;
-    }
-
     Lowered lower(Expression codec) {
-        BlockStmt decode, encode;
-        String input, output;
-        boolean constructorMode;
-        if (codec instanceof ObjectCreationExpr anonymous
-                && anonymous.getAnonymousClassBody().isPresent()) {
-            var members = anonymous.getAnonymousClassBody().get();
-            var readers = members.stream()
-                    .filter(m -> m instanceof MethodDeclaration method
-                            && method.getNameAsString().equals("decode"))
-                    .map(m -> (MethodDeclaration) m)
-                    .toList();
-            var writers = members.stream()
-                    .filter(m -> m instanceof MethodDeclaration method
-                            && method.getNameAsString().equals("encode"))
-                    .map(m -> (MethodDeclaration) m)
-                    .toList();
-            if (readers.size() != 1 || writers.size() != 1) throw new Unsupported("Ambiguous anonymous stream codec");
-            var reader = readers.getFirst();
-            var writer = writers.getFirst();
-            decode = reader.getBody()
-                    .orElseThrow(() -> new Unsupported("Incomplete serialization declaration"))
-                    .clone();
-            encode = writer.getBody()
-                    .orElseThrow(() -> new Unsupported("Incomplete serialization declaration"))
-                    .clone();
-            input = reader.getParameter(0).getNameAsString();
-            output = writer.getParameter(0).getNameAsString();
-            valueName = writer.getParameter(1).getNameAsString();
-            constructorMode = false;
-        } else if (codec instanceof MethodCallExpr call
-                && Set.of("codec", "ofMember", "of").contains(call.getNameAsString())
-                && call.getArguments().size() == 2
-                && call.getArgument(0) instanceof MethodReferenceExpr writer
-                && call.getArgument(1) instanceof MethodReferenceExpr reader) {
-            var writers = source.declaration().getMethodsByName(writer.getIdentifier()).stream()
-                    .filter(m ->
-                            (m.getParameters().size() == 1 || m.getParameters().size() == 2)
-                                    && buffer(m.getParameter(0).getTypeAsString()))
-                    .toList();
-            if (writers.size() != 1) throw new Unsupported("Ambiguous imperative writer");
-            var write = writers.getFirst();
-            output = write.getParameter(0).getNameAsString();
-            encode = write.getBody()
-                    .orElseThrow(() -> new Unsupported("Incomplete serialization declaration"))
-                    .clone();
-            if (write.getParameters().size() == 2)
-                valueName = write.getParameter(1).getNameAsString();
-            constructorMode = reader.getIdentifier().equals("new");
-            if (constructorMode) {
-                var constructors = source.declaration().getMembers().stream()
-                        .filter(m -> m instanceof ConstructorDeclaration c
-                                && c.getParameters().size() == 1
-                                && buffer(c.getParameter(0).getTypeAsString()))
-                        .map(m -> (ConstructorDeclaration) m)
-                        .toList();
-                if (constructors.size() != 1) throw new Unsupported("Ambiguous imperative constructor");
-                var constructor = constructors.getFirst();
-                input = constructor.getParameter(0).getNameAsString();
-                decode = constructor.getBody().clone();
-            } else {
-                var readers = source.declaration().getMethodsByName(reader.getIdentifier()).stream()
-                        .filter(m -> m.getParameters().size() == 1
-                                && buffer(m.getParameter(0).getTypeAsString()))
-                        .toList();
-                if (readers.size() != 1) throw new Unsupported("Ambiguous imperative reader");
-                var read = readers.getFirst();
-                input = read.getParameter(0).getNameAsString();
-                decode = read.getBody()
-                        .orElseThrow(() -> new Unsupported("Incomplete serialization declaration"))
-                        .clone();
-            }
-        } else throw new Unsupported("Not an imperative stream codec");
-        return lowerBodies(decode, encode, input, output, constructorMode);
+        var methods = CodecMethods.resolve(codec, source);
+        valueName = methods.value();
+        return lowerBodies(
+                methods.read().clone(),
+                methods.write().clone(),
+                methods.input(),
+                methods.output(),
+                methods.constructor());
     }
 
     Lowered lowerSerializer(MethodDeclaration reader, MethodDeclaration writer) {
@@ -1026,10 +952,6 @@ final class ProgramLowerer {
 
     private static Expression expression(String code) {
         return StaticJavaParser.parseExpression(code);
-    }
-
-    private static boolean buffer(String name) {
-        return Set.of("ByteBuf", "FriendlyByteBuf", "RegistryFriendlyByteBuf").contains(name);
     }
 
     private static String local(String field) {

@@ -38,7 +38,7 @@ final class ActionSetAnalyzer {
         var constructor = constructors.getFirst();
         String input = constructor.getParameter(0).getNameAsString();
         var decode = constructor.getBody().getStatements();
-        var write = method(source, writer.getIdentifier(), 1);
+        var write = source.method(writer.getIdentifier(), 1);
         String output = write.getParameter(0).getNameAsString();
         var encode = write.getBody().get().getStatements();
         if (decode.size() != 2
@@ -70,7 +70,7 @@ final class ActionSetAnalyzer {
                         .equals(List.of(output, "this.entries"))
                 || !listFactory(writeCall.getScope().orElseThrow()).equals(factory))
             throw new Unsupported("Action entry reader/writer factories differ");
-        var entryFactory = method(source, factory.getNameAsString(), 1);
+        var entryFactory = source.method(factory.getNameAsString(), 1);
         String actions = entryFactory.getParameter(0).getNameAsString();
         var body = entryFactory.getBody().get().getStatements();
         if (!entryFactory.isStatic()
@@ -248,7 +248,7 @@ final class ActionSetAnalyzer {
                         .equals("this.profileId = "
                                 + constructors.getFirst().getParameter(0).getNameAsString()
                                 + ";")) throw new Unsupported("Action entry builder transforms its identifier");
-        var build = method(builder, "build", 0);
+        var build = builder.method("build", 0);
         var body = build.getBody().get().getStatements();
         if (body.size() != 1
                 || !(body.get(0) instanceof ReturnStmt returned)
@@ -325,15 +325,6 @@ final class ActionSetAnalyzer {
         return lambda.getBody() instanceof BlockStmt block
                 ? block.clone()
                 : new BlockStmt().addStatement(lambda.getBody().clone());
-    }
-
-    private MethodDeclaration method(SourceIndex.Source source, String name, int parameters) {
-        var methods = source.declaration().getMethodsByName(name).stream()
-                .filter(m ->
-                        m.getParameters().size() == parameters && m.getBody().isPresent())
-                .toList();
-        if (methods.size() != 1) throw new Unsupported("Ambiguous action-set method: " + name);
-        return methods.getFirst();
     }
 
     private Expression assignment(Statement statement, String field) {

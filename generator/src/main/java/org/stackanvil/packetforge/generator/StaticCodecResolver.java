@@ -10,6 +10,9 @@ import java.util.*;
 
 /** Resolves codec factories and captured constructor values without executing game code. */
 final class StaticCodecResolver {
+    private static final AstPattern CONTEXT_FACTORY = AstPattern.expression(
+            "StreamCodec.composite(LootContextParamSets.STREAM_CODEC, $arg -> $arg.contextKeySet(), $factory)");
+
     record Value(
             Expression expression,
             SourceIndex.Source source,
@@ -412,18 +415,12 @@ final class StaticCodecResolver {
         }
         if (!(expression instanceof MethodCallExpr call)) return analyzer.codec(expression, value.source());
         String scope = call.getScope().map(Object::toString).orElse(""), method = call.getNameAsString();
-        if (value.source().name().endsWith(".ValidatableArgument")
-                && scope.equals("StreamCodec")
-                && method.equals("composite")
-                && call.getArguments().size() == 3
-                && AstPattern.expression(
-                                "StreamCodec.composite(LootContextParamSets.STREAM_CODEC, $arg -> $arg.contextKeySet(), $factory)")
-                        .match(call)
-                        .isPresent()
-                && call.getArgument(2) instanceof NameExpr factory
-                && value.variables().containsKey(factory.getNameAsString())
-                && value.variables().get(factory.getNameAsString()).expression() instanceof MethodReferenceExpr)
-            return codec(value.child(call.getArgument(0)));
+        var context = CONTEXT_FACTORY.match(call);
+        if (context.isPresent()) {
+            var factory = value.variables().get(context.get().name("factory"));
+            if (factory != null && factory.expression() instanceof MethodReferenceExpr)
+                return codec(value.child(call.getArgument(0)));
+        }
         if (scope.equals("Objects")
                 && method.equals("requireNonNull")
                 && call.getArguments().size() == 1) return codec(value.child(call.getArgument(0)));

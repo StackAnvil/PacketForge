@@ -395,12 +395,7 @@ final class Analyzer {
     private String packetName(String key, SourceIndex.Source context) {
         int dot = key.lastIndexOf('.');
         var source = index.source(index.resolve(key.substring(0, dot), context));
-        Expression initializer = source.declaration()
-                .getFieldByName(key.substring(dot + 1))
-                .orElseThrow()
-                .getVariable(0)
-                .getInitializer()
-                .orElseThrow();
+        Expression initializer = source.initializer(key.substring(dot + 1));
         if (!(initializer instanceof MethodCallExpr call)
                 || call.getArguments().size() != 1
                 || !(call.getArgument(0) instanceof StringLiteralExpr id))
@@ -655,11 +650,7 @@ final class Analyzer {
             Wire underlying = read(call.getArgument(0), buffer, source);
             if (!underlying.shape().equals("UTF8") || !(enumeration.declaration() instanceof EnumDeclaration entries))
                 throw new Unsupported("Named enum reader does not use a string codec");
-            var declaration = enumeration
-                    .declaration()
-                    .getFieldByName("CODEC")
-                    .flatMap(f -> f.getVariable(0).getInitializer())
-                    .orElseThrow();
+            var declaration = enumeration.initializer("CODEC");
             if (!(declaration instanceof MethodCallExpr factory)
                     || !factory.getScope().map(Object::toString).orElse("").equals("StringRepresentable")
                     || !factory.getNameAsString().equals("fromEnum")
@@ -746,10 +737,7 @@ final class Analyzer {
             var target = index.source(index.resolve(lookup.getScope().toString(), source));
             if (!(target.declaration() instanceof EnumDeclaration))
                 throw new Unsupported("ID reader is not a declared enum map");
-            var initializer = target.declaration()
-                    .getFieldByName(lookup.getNameAsString())
-                    .flatMap(f -> f.getVariable(0).getInitializer())
-                    .orElseThrow(() -> new Unsupported("Missing enum ID lookup"));
+            var initializer = target.initializer(lookup.getNameAsString());
             if (!(initializer instanceof MethodCallExpr factory)
                     || factory.getArguments().isEmpty()) throw new Unsupported("Unknown enum ID factory");
             return enumIdMapper(
@@ -906,12 +894,7 @@ final class Analyzer {
             }
         }
         if (!(lookup instanceof NameExpr byId)) throw new Unsupported("Enum ID lookup is not a local constant");
-        Expression initializer = source.declaration()
-                .getFieldByName(byId.getNameAsString())
-                .orElseThrow()
-                .getVariable(0)
-                .getInitializer()
-                .orElseThrow();
+        Expression initializer = source.initializer(byId.getNameAsString());
         if (!(initializer instanceof MethodCallExpr continuous)
                 || !continuous.getScope().map(Object::toString).orElse("").equals("ByIdMap")
                 || !Set.of("continuous", "sparse").contains(continuous.getNameAsString())
@@ -987,10 +970,7 @@ final class Analyzer {
         if (expression instanceof MethodCallExpr array
                 && array.getNameAsString().equals("toArray")
                 && array.getScope().orElse(null) instanceof NameExpr list) {
-            var initializer = source.declaration()
-                    .getFieldByName(list.getNameAsString())
-                    .flatMap(f -> f.getVariable(0).getInitializer())
-                    .orElse(null);
+            var initializer = source.findInitializer(list.getNameAsString()).orElse(null);
             return initializer instanceof MethodCallExpr call
                     && call.getScope().map(Object::toString).orElse("").equals("List")
                     && call.getNameAsString().equals("of")
@@ -1004,13 +984,7 @@ final class Analyzer {
         String name = expression.toString();
         if (source.declaration() instanceof EnumDeclaration e
                 && e.getEntries().stream().anyMatch(c -> c.getNameAsString().equals(name))) return name;
-        if (expression instanceof NameExpr)
-            return enumConstant(
-                    source.declaration()
-                            .getFieldByName(name)
-                            .flatMap(f -> f.getVariable(0).getInitializer())
-                            .orElseThrow(() -> new Unsupported("Unknown enum default: " + name)),
-                    source);
+        if (expression instanceof NameExpr) return enumConstant(source.initializer(name), source);
         throw new Unsupported("Enum default is not a constant: " + expression);
     }
 
@@ -1168,58 +1142,77 @@ final class Analyzer {
         return expression;
     }
 
+    private static final Wire VECTOR =
+            new Wire("org.stackanvil.packetforge.commons.Vector3", "VectorCodecs.DOUBLE", "VECTOR3");
+    private static final AstPattern READ_VECTOR =
+            AstPattern.expression("new $Vector($in.readDouble(), $in.readDouble(), $in.readDouble())");
+    private static final AstPattern WRITE_VECTOR = AstPattern.statement("""
+            {
+                $out.writeDouble($pos.x());
+                $out.writeDouble($pos.y());
+                $out.writeDouble($pos.z());
+            }
+            """);
+
     private Wire readerFunction(Expression expression, SourceIndex.Source source) {
-        if (expression instanceof LambdaExpr lambda
-                && lambda.getParameters().size() == 1
-                && lambda.getBody() instanceof ExpressionStmt body
-                && body.getExpression() instanceof ObjectCreationExpr creation
-                && index.resolve(creation.getTypeAsString(), source).equals("net.minecraft.world.phys.Vec3")
-                && creation.getArguments().size() == 3
-                && creation.getArguments().stream()
-                        .allMatch(
-                                a -> a.toString().equals(lambda.getParameter(0).getNameAsString() + ".readDouble()")))
-            return new Wire("org.stackanvil.packetforge.commons.Vector3", "VectorCodecs.DOUBLE", "VECTOR3");
-        if (expression instanceof MethodReferenceExpr reference
-                && reference.getIdentifier().equals("new"))
-            return modelWire(model(index.resolve(reference.getScope().toString(), source)));
-        if (expression instanceof MethodReferenceExpr reference
-                && reference.getScope().toString().equals("FriendlyByteBuf")
-                && reference.getIdentifier().startsWith("read"))
-            return read(new MethodCallExpr(new NameExpr("input"), reference.getIdentifier()), "input", source);
+        var vector = READ_VECTOR.matchLambda(expression, "in");
+        if (vector.isPresent()
+                && index.resolve(vector.get().type("Vector").asString(), source)
+                        .equals("net.minecraft.world.phys.Vec3")) return VECTOR;
+        if (expression instanceof MethodReferenceExpr reference) {
+            String owner = reference.getScope().toString(), method = reference.getIdentifier();
+            if (method.equals("new")) return modelWire(model(index.resolve(owner, source)));
+            if (owner.equals("FriendlyByteBuf") && method.startsWith("read"))
+                return read(new MethodCallExpr(new NameExpr("input"), method), "input", source);
+        }
         return codec(expression, source);
     }
 
     private Wire writerFunction(Expression expression, SourceIndex.Source source) {
-        if (expression instanceof LambdaExpr lambda
-                && lambda.getParameters().size() == 2
-                && lambda.getBody() instanceof BlockStmt body
-                && body.getStatements().size() == 3) {
-            String buffer = lambda.getParameter(0).getNameAsString(),
-                    value = lambda.getParameter(1).getNameAsString();
-            boolean vector = true;
-            for (int i = 0; i < 3; i++)
-                if (!body.getStatement(i)
-                        .toString()
-                        .equals(buffer
-                                + ".writeDouble("
-                                + value
-                                + "."
-                                + List.of("x", "y", "z").get(i)
-                                + "());")) vector = false;
-            if (vector) return new Wire("org.stackanvil.packetforge.commons.Vector3", "VectorCodecs.DOUBLE", "VECTOR3");
-        }
-        if (expression instanceof MethodReferenceExpr reference
-                && reference.getIdentifier().equals("write")
-                && !reference.getScope().toString().equals("FriendlyByteBuf"))
-            return modelWire(model(index.resolve(reference.getScope().toString(), source)));
-        if (expression instanceof MethodReferenceExpr reference
-                && reference.getScope().toString().equals("FriendlyByteBuf")
-                && reference.getIdentifier().startsWith("write")) {
-            String operation = reference.getIdentifier().substring(5);
-            if (SCALARS.containsKey(operation)) return scalar(operation);
-            if (operation.equals("Utf")) return string("32767");
+        if (WRITE_VECTOR.matchLambda(expression, "out", "pos").isPresent()) return VECTOR;
+        if (expression instanceof MethodReferenceExpr reference) {
+            String owner = reference.getScope().toString(), method = reference.getIdentifier();
+            if (method.equals("write") && !owner.equals("FriendlyByteBuf"))
+                return modelWire(model(index.resolve(owner, source)));
+            if (owner.equals("FriendlyByteBuf") && method.startsWith("write")) {
+                String operation = method.substring(5);
+                if (SCALARS.containsKey(operation)) return scalar(operation);
+                if (operation.equals("Utf")) return string("32767");
+            }
         }
         return codec(expression, source);
+    }
+
+    /** The bounds codec uses two independent flag bits. Both operations must use the factory's element codec. */
+    private static void verifyBounds(MethodDeclaration factory) {
+        var body = factory.getBody().orElseThrow();
+        if (body.getStatements().size() != 1
+                || !(body.getStatement(0) instanceof ReturnStmt returned)
+                || !(returned.getExpression().orElse(null) instanceof ObjectCreationExpr anonymous))
+            throw new Unsupported("Expected a bounds codec factory");
+        var methods = CodecMethods.of(anonymous);
+        var bindings = AstPattern.bindings()
+                .withName("element", factory.getParameter(0).getNameAsString())
+                .withName("input", methods.input())
+                .withName("output", methods.output())
+                .withName("value", methods.value());
+        AstPattern.statement("""
+                {
+                    byte $flags = $input.readByte();
+                    Optional<T> $min = ($flags & 1) != 0 ? Optional.of($element.decode($input)) : Optional.empty();
+                    Optional<T> $max = ($flags & 2) != 0 ? Optional.of($element.decode($input)) : Optional.empty();
+                    return new MinMaxBounds.Bounds<>($min, $max);
+                }
+                """).require(methods.read(), bindings, "Unknown bounds reader");
+        AstPattern.statement("""
+                {
+                    Optional<T> $min = $value.min();
+                    Optional<T> $max = $value.max();
+                    $output.writeByte(($min.isPresent() ? 1 : 0) | ($max.isPresent() ? 2 : 0));
+                    $min.ifPresent($a -> $element.encode($output, (T) $a));
+                    $max.ifPresent($b -> $element.encode($output, (T) $b));
+                }
+                """).require(methods.write(), bindings, "Unknown bounds writer");
     }
 
     Wire codec(Expression expression, SourceIndex.Source source) {
@@ -1229,48 +1222,8 @@ final class Analyzer {
             return bindings.get(bound.getNameAsString());
         if (expression instanceof ObjectCreationExpr anonymous
                 && anonymous.getAnonymousClassBody().isPresent()) {
-            var methods = anonymous.getAnonymousClassBody().get().stream()
-                    .filter(m -> m instanceof MethodDeclaration)
-                    .map(m -> (MethodDeclaration) m)
-                    .toList();
-            var readers = methods.stream()
-                    .filter(m -> m.getNameAsString().equals("decode"))
-                    .toList();
-            var writers = methods.stream()
-                    .filter(m -> m.getNameAsString().equals("encode"))
-                    .toList();
-            if (readers.size() == 1 && writers.size() == 1) {
-                var reader = readers.getFirst();
-                var writer = writers.getFirst();
-                var rb = reader.getBody().orElseThrow();
-                var wb = writer.getBody().orElseThrow();
-                if (rb.getStatements().size() == 1
-                        && rb.getStatement(0) instanceof ReturnStmt returned
-                        && returned.getExpression().orElse(null) instanceof MethodCallExpr read
-                        && wb.getStatements().size() == 1
-                        && wb.getStatement(0) instanceof ExpressionStmt statement
-                        && statement.getExpression() instanceof MethodCallExpr write
-                        && read.getScope().map(Object::toString).orElse("").equals("FriendlyByteBuf")
-                        && write.getScope().map(Object::toString).orElse("").equals("FriendlyByteBuf")
-                        && read.getNameAsString().startsWith("read")
-                        && write.getNameAsString().equals(read.getNameAsString().replaceFirst("read", "write"))
-                        && read.getArguments().size() >= 1
-                        && read.getArgument(0)
-                                .toString()
-                                .equals(reader.getParameter(0).getNameAsString())
-                        && write.getArguments().size() == 2
-                        && write.getArgument(0)
-                                .toString()
-                                .equals(writer.getParameter(0).getNameAsString())
-                        && write.getArgument(1)
-                                .toString()
-                                .equals(writer.getParameter(1).getNameAsString())) {
-                    MethodCallExpr operation = new MethodCallExpr(new NameExpr("input"), read.getNameAsString());
-                    for (int i = 1; i < read.getArguments().size(); i++)
-                        operation.addArgument(read.getArgument(i).clone());
-                    return read(operation, "input", source);
-                }
-            }
+            var operation = CodecMethods.of(anonymous).bufferRead();
+            return read(operation, "input", source);
         }
         if (expression instanceof FieldAccessExpr access) {
             String owner = index.resolve(access.getScope().toString(), source);
@@ -1325,12 +1278,11 @@ final class Analyzer {
                 return scalar("Identifier");
             if (owner.equals("net.minecraft.core.UUIDUtil") && field.equals("STREAM_CODEC")) return scalar("UUID");
             if (owner.equals("net.minecraft.core.BlockPos") && field.equals("STREAM_CODEC")) return scalar("BlockPos");
-            if (owner.equals("net.minecraft.world.phys.Vec3")
-                    && Set.of("STREAM_CODEC", "LP_STREAM_CODEC").contains(field))
-                return new Wire(
-                        "org.stackanvil.packetforge.commons.Vector3",
-                        "VectorCodecs." + (field.equals("STREAM_CODEC") ? "DOUBLE" : "LOW_PRECISION"),
-                        field.equals("STREAM_CODEC") ? "VECTOR3" : "LP_VECTOR3");
+            if (owner.equals("net.minecraft.world.phys.Vec3")) {
+                if (field.equals("STREAM_CODEC")) return VECTOR;
+                if (field.equals("LP_STREAM_CODEC"))
+                    return new Wire(VECTOR.type(), "VectorCodecs.LOW_PRECISION", "LP_VECTOR3");
+            }
             if (owner.equals("net.minecraft.world.level.ChunkPos") && field.equals("STREAM_CODEC"))
                 return scalar("ChunkPos");
             if (owner.equals("net.minecraft.resources.ResourceKey") && field.equals("REGISTRY_STREAM_CODEC"))
@@ -1375,27 +1327,17 @@ final class Analyzer {
             }
             var target = index.source(owner);
             if (field.equals("STREAM_CODEC") && !(target.declaration() instanceof EnumDeclaration)) {
-                var optional = target.declaration()
-                        .getFieldByName(field)
-                        .flatMap(f -> f.getVariable(0).getInitializer())
-                        .orElse(null);
-                if (optional instanceof MethodCallExpr call
+                var streamCodec = target.findInitializer(field).orElse(null);
+                if (streamCodec instanceof MethodCallExpr call
                         && call.getNameAsString().equals("of"))
                     try {
                         return new SentinelOptionalAnalyzer(this).lower(call, target);
                     } catch (Unsupported notSentinel) {
                     }
                 String alias = owner + "#stream-alias";
-                if (active.add(alias)) {
+                if (streamCodec != null && active.add(alias)) {
                     try {
-                        return codec(
-                                target.declaration()
-                                        .getFieldByName(field)
-                                        .orElseThrow(() -> new Unsupported("Missing stream codec"))
-                                        .getVariable(0)
-                                        .getInitializer()
-                                        .orElseThrow(),
-                                target);
+                        return codec(streamCodec, target);
                     } catch (Unsupported ignored) {
                     } finally {
                         active.remove(alias);
@@ -1404,12 +1346,7 @@ final class Analyzer {
                 Model nested = model(owner);
                 return new Wire(nested.generatedName(), nested.generatedName() + ".CODEC", "model:" + owner);
             }
-            Expression initializer = target.declaration()
-                    .getFieldByName(field)
-                    .orElseThrow(() -> new Unsupported("Missing codec field: " + expression))
-                    .getVariable(0)
-                    .getInitializer()
-                    .orElseThrow();
+            Expression initializer = target.initializer(field);
             String key = owner + "." + field;
             if (!active.add(key)) throw new Unsupported("Recursive codec alias: " + key);
             try {
@@ -1432,35 +1369,7 @@ final class Analyzer {
             if (owner.equals("MinMaxBounds.Bounds")
                     && method.equals("createStreamCodec")
                     && call.getArguments().size() == 1) {
-                var bounds = index.source(index.resolve(owner, source));
-                var factories = bounds.declaration().getMethodsByName(method);
-                if (factories.size() != 1) throw new Unsupported("Ambiguous bounds codec");
-                var factory = factories.getFirst();
-                var anonymous = factory.getBody().orElseThrow().findAll(ObjectCreationExpr.class).stream()
-                        .filter(c -> c.getAnonymousClassBody().isPresent())
-                        .findFirst()
-                        .orElseThrow(() -> new Unsupported("Missing bounds codec"));
-                var methods = anonymous.getAnonymousClassBody().orElseThrow().stream()
-                        .filter(MethodDeclaration.class::isInstance)
-                        .map(MethodDeclaration.class::cast)
-                        .toList();
-                if (methods.size() != 2) throw new Unsupported("Unknown bounds methods");
-                var bindings = AstPattern.bindings()
-                        .withName("element", factory.getParameter(0).getNameAsString());
-                AstPattern.statement("""
-                {byte $flags=$input.readByte();
-                Optional<T> $min=($flags & 1)!=0 ? Optional.of($element.decode($input)) : Optional.empty();
-                Optional<T> $max=($flags & 2)!=0 ? Optional.of($element.decode($input)) : Optional.empty();
-                return new MinMaxBounds.Bounds<>($min,$max);}
-                """)
-                        .require(methods.getFirst().getBody().orElseThrow(), bindings, "Unknown bounds reader");
-                AstPattern.statement("""
-                {Optional<T> $min=$value.min(); Optional<T> $max=$value.max();
-                $output.writeByte(($min.isPresent()?1:0)|($max.isPresent()?2:0));
-                $min.ifPresent($v->$element.encode($output,(T)$v));
-                $max.ifPresent($v->$element.encode($output,(T)$v));}
-                """)
-                        .require(methods.getLast().getBody().orElseThrow(), bindings, "Unknown bounds writer");
+                verifyBounds(index.source(index.resolve(owner, source)).method(method, 1));
                 Wire inner = codec(call.getArgument(0), source);
                 return new Wire(
                         "org.stackanvil.packetforge.commons.NumericBounds<" + boxed(inner.type()) + ">",
@@ -1975,12 +1884,7 @@ final class Analyzer {
         if (expression instanceof LongLiteralExpr literal)
             return Integer.toString(Math.toIntExact(literal.asNumber().longValue()));
         if (expression instanceof NameExpr name) {
-            Expression initializer = source.declaration()
-                    .getFieldByName(name.getNameAsString())
-                    .orElseThrow(() -> new Unsupported("Unresolved integer constant: " + name))
-                    .getVariable(0)
-                    .getInitializer()
-                    .orElseThrow();
+            Expression initializer = source.initializer(name.getNameAsString());
             return integer(initializer, source);
         }
         if (expression instanceof FieldAccessExpr access) {
@@ -2003,14 +1907,7 @@ final class Analyzer {
                 }
             }
             var owner = index.source(index.resolve(access.getScope().toString(), source));
-            return integer(
-                    owner.declaration()
-                            .getFieldByName(access.getNameAsString())
-                            .orElseThrow(() -> new Unsupported("Unresolved integer constant: " + expression))
-                            .getVariable(0)
-                            .getInitializer()
-                            .orElseThrow(),
-                    owner);
+            return integer(owner.initializer(access.getNameAsString()), owner);
         }
         throw new Unsupported("Non-literal codec limit: " + expression);
     }
@@ -2020,7 +1917,7 @@ final class Analyzer {
         return new Wire(spec[1], "WireCodecs." + spec[0], spec[0]);
     }
 
-    private static Wire string(String max) {
+    static Wire string(String max) {
         return new Wire("String", "WireCodecs.string(" + max + ")", "UTF8");
     }
 
@@ -2058,6 +1955,8 @@ final class Analyzer {
         return new Wire(model.generatedName(), model.generatedName() + ".CODEC", "model:" + model.originalName());
     }
 
+    private static final AstPattern FIELD_GETTER = AstPattern.expression("$value.$field");
+
     String getterField(Expression expression, SourceIndex.Source source) {
         if (expression instanceof MethodReferenceExpr getter
                 && index.resolve(getter.getScope().toString(), source).equals(source.name())) {
@@ -2079,12 +1978,8 @@ final class Analyzer {
                     return directField(returned.getExpression().orElseThrow());
             }
         }
-        if (expression instanceof LambdaExpr lambda
-                && lambda.getParameters().size() == 1
-                && lambda.getBody() instanceof ExpressionStmt body
-                && body.getExpression() instanceof FieldAccessExpr field
-                && field.getScope().toString().equals(lambda.getParameter(0).getNameAsString()))
-            return field.getNameAsString();
+        var accessor = FIELD_GETTER.matchLambda(expression, "value");
+        if (accessor.isPresent()) return accessor.get().name("field");
         throw new Unsupported("Composite getter is not a direct field accessor: " + shortText(expression));
     }
 

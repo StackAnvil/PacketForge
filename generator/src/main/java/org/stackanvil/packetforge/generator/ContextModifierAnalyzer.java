@@ -10,6 +10,7 @@ import java.util.*;
 
 /** Recovers boolean context gates and context-selected codec fields. */
 final class ContextModifierAnalyzer {
+    private static final AstPattern SELECTOR = AstPattern.expression("$getter.apply($context)");
     private final Analyzer analyzer;
 
     ContextModifierAnalyzer(Analyzer analyzer) {
@@ -18,10 +19,7 @@ final class ContextModifierAnalyzer {
 
     ContextRule lower(Expression modifier, SourceIndex.Source source, Model root) {
         if (modifier instanceof NameExpr name) {
-            Expression initializer = source.declaration()
-                    .getFieldByName(name.getNameAsString())
-                    .flatMap(f -> f.getVariable(0).getInitializer())
-                    .orElseThrow(() -> new Unsupported("Missing codec modifier field"));
+            Expression initializer = source.initializer(name.getNameAsString());
             if (!(initializer instanceof LambdaExpr lambda)
                     || lambda.getParameters().size() != 2
                     || !(lambda.getBody() instanceof ExpressionStmt expression)
@@ -30,11 +28,9 @@ final class ContextModifierAnalyzer {
                 throw new Unsupported("Unknown codec modifier initializer");
             String original = lambda.getParameter(0).getNameAsString(),
                     context = lambda.getParameter(1).getNameAsString();
-            var members = created.getAnonymousClassBody().get();
-            var reader = method(members, "decode");
-            var writer = method(members, "encode");
-            var read = reader.getBody().orElseThrow();
-            var write = writer.getBody().orElseThrow();
+            var methods = CodecMethods.of(created);
+            var read = methods.read();
+            var write = methods.write();
             if (read.getStatements().size() != 1
                     || !(read.getStatement(0) instanceof IfStmt readGate)
                     || write.getStatements().size() != 2
@@ -48,22 +44,10 @@ final class ContextModifierAnalyzer {
             String rejection = thrownMessage(readGate.getThenStmt(), "SkipPacketDecoderException");
             if (!rejection.equals(thrownMessage(writeGate.getThenStmt(), "SkipPacketEncoderException")))
                 throw new Unsupported("Codec modifier rejection messages differ");
-            Statement accepted = one(readGate.getElseStmt().get());
-            if (!(accepted instanceof ReturnStmt returned)
-                    || !unwrapped(returned.getExpression().orElseThrow())
-                            .toString()
-                            .equals(original
-                                    + ".decode("
-                                    + reader.getParameter(0).getNameAsString()
-                                    + ")")
-                    || !write.getStatement(1)
-                            .toString()
-                            .equals(original
-                                    + ".encode("
-                                    + writer.getParameter(0).getNameAsString()
-                                    + ", "
-                                    + writer.getParameter(1).getNameAsString()
-                                    + ");")) throw new Unsupported("Codec gate changes the accepted wire layout");
+            var delegate = new NameExpr(original);
+            if (!methods.decoder(readGate.getElseStmt().orElseThrow()).equals(delegate)
+                    || !methods.encoder(write.getStatement(1)).equals(delegate))
+                throw new Unsupported("Codec gate changes the accepted wire layout");
             declaredFlag(source, predicate);
             return new ContextRule(predicate, root.originalName(), "", rejection);
         }
@@ -74,12 +58,9 @@ final class ContextModifierAnalyzer {
                 && lambda.getParameters().size() == 1
                 && lambda.getBody() instanceof ExpressionStmt expression
                 && expression.getExpression() instanceof ConditionalExpr selection) {
-            var helper = source.declaration().getMethodsByName(call.getNameAsString());
-            if (helper.size() != 1
-                    || !helper.getFirst().isStatic()
-                    || helper.getFirst().getParameters().size() != 1
-                    || helper.getFirst().getBody().isEmpty()) throw new Unsupported("Unknown codec selection helper");
-            var returned = helper.getFirst().getBody().get();
+            var helper = source.method(call.getNameAsString(), 1);
+            if (!helper.isStatic()) throw new Unsupported("Expected a static codec selection helper");
+            var returned = helper.getBody().orElseThrow();
             if (returned.getStatements().size() != 1
                     || !(returned.getStatement(0) instanceof ReturnStmt result)
                     || !(result.getExpression().orElse(null) instanceof LambdaExpr factory)
@@ -88,39 +69,12 @@ final class ContextModifierAnalyzer {
                     || !(body.getExpression() instanceof ObjectCreationExpr created)
                     || created.getAnonymousClassBody().isEmpty())
                 throw new Unsupported("Codec selection helper has extra operations");
-            var members = created.getAnonymousClassBody().get();
-            String getter = helper.getFirst().getParameter(0).getNameAsString(),
+            var methods = CodecMethods.of(created);
+            String getter = helper.getParameter(0).getNameAsString(),
                     context = factory.getParameter(1).getNameAsString();
-            for (String name : List.of("decode", "encode")) {
-                var method = method(members, name);
-                var block = method.getBody().orElseThrow();
-                if (block.getStatements().size() != 1)
-                    throw new Unsupported("Codec selection helper has extra control flow");
-                Expression operation;
-                if (name.equals("decode") && block.getStatement(0) instanceof ReturnStmt decoded)
-                    operation = unwrapped(decoded.getExpression().orElseThrow());
-                else if (name.equals("encode") && block.getStatement(0) instanceof ExpressionStmt encoded)
-                    operation = encoded.getExpression();
-                else throw new Unsupported("Codec selector does not forward its operation");
-                if (!(operation instanceof MethodCallExpr delegated)
-                        || !delegated.getNameAsString().equals(name)
-                        || delegated.getArguments().size()
-                                != method.getParameters().size()
-                        || delegated.getScope().isEmpty())
-                    throw new Unsupported("Codec selection helper transforms its payload");
-                for (int i = 0; i < delegated.getArguments().size(); i++)
-                    if (!delegated
-                            .getArgument(i)
-                            .toString()
-                            .equals(method.getParameter(i).getNameAsString()))
-                        throw new Unsupported("Codec selector changes its arguments");
-                Expression receiver = unwrapped(delegated.getScope().get());
-                if (!(receiver instanceof MethodCallExpr apply)
-                        || !apply.getNameAsString().equals("apply")
-                        || !apply.getScope().map(Object::toString).orElse("").equals(getter)
-                        || apply.getArguments().size() != 1
-                        || !apply.getArgument(0).toString().equals(context))
-                    throw new Unsupported("Codec selector does not use the captured context");
+            var expected = AstPattern.bindings().withName("getter", getter).withName("context", context);
+            for (var target : List.of(methods.decoder(methods.read()), methods.encoder(methods.write()))) {
+                SELECTOR.require(unwrapped(target), expected, "Codec selector does not use the captured context");
             }
             String predicate =
                     flag(selection.getCondition(), lambda.getParameter(0).getNameAsString());
@@ -166,16 +120,6 @@ final class ContextModifierAnalyzer {
         if (!(expression instanceof FieldAccessExpr field))
             throw new Unsupported("Selected packet codec is not a field");
         return analyzer.model(analyzer.index.resolve(field.getScope().toString(), source), field.getNameAsString());
-    }
-
-    private MethodDeclaration method(List<BodyDeclaration<?>> members, String name) {
-        var methods = members.stream()
-                .filter(m ->
-                        m instanceof MethodDeclaration d && d.getNameAsString().equals(name))
-                .map(m -> (MethodDeclaration) m)
-                .toList();
-        if (methods.size() != 1) throw new Unsupported("Ambiguous modifier method: " + name);
-        return methods.getFirst();
     }
 
     private String negativeFlag(Expression expression, String context) {

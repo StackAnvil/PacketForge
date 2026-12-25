@@ -139,7 +139,7 @@ final class ModelExtractor {
         if (source.declaration() instanceof ClassOrInterfaceDeclaration clazz && clazz.isAbstract()) {
             return attempt(() -> ModelLayout.fields(new PolymorphicConstructorAnalyzer(analyzer).lower(codec, source)));
         }
-        if (!ProgramLowerer.accepts(codec)) return NotApplicable.INSTANCE;
+        if (!CodecMethods.accepts(codec)) return NotApplicable.INSTANCE;
         return attempt(() -> ModelLayout.program(new ProgramLowerer(analyzer, source, generatedName).lower(codec)));
     }
 
@@ -158,7 +158,7 @@ final class ModelExtractor {
                         .equals(source.name());
     }
 
-    private boolean isStreamFactory(Expression codec, String method) {
+    static boolean isStreamFactory(Expression codec, String method) {
         return codec instanceof MethodCallExpr call
                 && call.getScope().orElse(null) instanceof NameExpr scope
                 && scope.getNameAsString().equals("StreamCodec")

@@ -3,15 +3,43 @@ package org.stackanvil.packetforge.generator;
 import com.github.javaparser.JavaParser;
 import com.github.javaparser.ParserConfiguration;
 import com.github.javaparser.ast.CompilationUnit;
+import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.TypeDeclaration;
+import com.github.javaparser.ast.expr.Expression;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Optional;
 
 /** Resolves explicit imports and nested classes without a Minecraft class loader. */
 final class SourceIndex {
-    record Source(String name, CompilationUnit unit, TypeDeclaration<?> declaration) {}
+    record Source(String name, CompilationUnit unit, TypeDeclaration<?> declaration) {
+        Expression initializer(String field) {
+            return findInitializer(field)
+                    .orElseThrow(() -> new Unsupported("Missing initializer for " + name + "." + field));
+        }
+
+        Optional<Expression> findInitializer(String field) {
+            return declaration
+                    .getFieldByName(field)
+                    .flatMap(f -> f.getVariables().stream()
+                            .filter(v -> v.getNameAsString().equals(field))
+                            .findFirst())
+                    .flatMap(v -> v.getInitializer());
+        }
+
+        /** Name and arity must identify one implementation. Never guess which overload is on the wire. */
+        MethodDeclaration method(String method, int arity) {
+            var matches = declaration.getMethodsByName(method).stream()
+                    .filter(m -> m.getParameters().size() == arity)
+                    .toList();
+            if (matches.size() != 1 || matches.getFirst().getBody().isEmpty())
+                throw new Unsupported(
+                        "Expected one implementation of " + name + "." + method + " with " + arity + " parameters");
+            return matches.getFirst();
+        }
+    }
 
     private final Path root;
     private final JavaParser parser =

@@ -7,6 +7,30 @@ import org.junit.jupiter.api.Test;
 
 class AstPatternTest {
     @Test
+    void capturesTheReceiverButChecksEveryUseAndArgument() {
+        var pattern = AstPattern.expression("pair($$codec.decode($in), $$codec.decode($in))");
+        var match = pattern.match(
+                        StaticJavaParser.parseExpression("pair(select(ctx).decode(b), select(ctx).decode(b))"))
+                .orElseThrow();
+        assertEquals(StaticJavaParser.parseExpression("select(ctx)"), match.expression("codec"));
+        for (String changed : java.util.List.of("other.decode(b)", "select(ctx).decode(c)", "select(ctx).decode(b, b)"))
+            assertTrue(pattern.match(StaticJavaParser.parseExpression("pair(select(ctx).decode(b), " + changed + ")"))
+                    .isEmpty());
+    }
+
+    @Test
+    void bindsLambdaParametersByPositionWithoutSkippingStatements() {
+        var pattern = AstPattern.expression("$input.readInt()");
+        for (String valid : java.util.List.of("b -> b.readInt()", "(Buffer buf) -> { return (buf.readInt()); }"))
+            assertTrue(pattern.matchLambda(StaticJavaParser.parseExpression(valid), "input")
+                    .isPresent());
+        for (String invalid : java.util.List.of(
+                "b -> other.readInt()", "(b, c) -> b.readInt()", "b -> { b.readInt(); return b.readInt(); }"))
+            assertTrue(pattern.matchLambda(StaticJavaParser.parseExpression(invalid), "input")
+                    .isEmpty());
+    }
+
+    @Test
     void bindsRenamedLocalsAndRequiresTheirUsesToStayConsistent() {
         var pattern = AstPattern.statement("{ byte $flags = $input.readByte(); return $flags; }");
         var bindings = pattern.match(StaticJavaParser.parseStatement("{ byte mask = bytes.readByte(); return mask; }"))

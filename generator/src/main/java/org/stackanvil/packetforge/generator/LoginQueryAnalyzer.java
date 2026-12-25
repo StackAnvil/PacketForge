@@ -29,7 +29,7 @@ final class LoginQueryAnalyzer {
                 || !analyzer.index.resolve(writer.getScope().toString(), source).equals(source.name())
                 || !analyzer.index.resolve(reader.getScope().toString(), source).equals(source.name()))
             throw new Unsupported("Unknown login query codec entry points");
-        var write = method(source, writer.getIdentifier());
+        var write = source.method(writer.getIdentifier(), 1);
         String output = write.getParameter(0).getNameAsString();
         var encoded = write.getBody()
                 .orElseThrow(() -> new Unsupported("Missing query writer body"))
@@ -61,7 +61,7 @@ final class LoginQueryAnalyzer {
         if (answer) {
             if (reader.getIdentifier().equals("new"))
                 throw new Unsupported("Query answer reader is not a static factory");
-            var read = method(source, reader.getIdentifier());
+            var read = source.method(reader.getIdentifier(), 1);
             input = read.getParameter(0).getNameAsString();
             var body = read.getBody().orElseThrow().getStatements();
             if (!read.isStatic()
@@ -117,7 +117,7 @@ final class LoginQueryAnalyzer {
             payloadRead = payload;
         }
         if (payloadRead.getScope().isPresent()) throw new Unsupported("Query payload reader is not a local helper");
-        var forwarding = method(source, payloadRead.getNameAsString(), 2);
+        var forwarding = source.method(payloadRead.getNameAsString(), 2);
         var forwarded = returned(forwarding);
         if (!forwarding.isStatic()
                 || !(forwarded instanceof MethodCallExpr unknown)
@@ -132,7 +132,7 @@ final class LoginQueryAnalyzer {
                                                 .map(p -> p.getNameAsString())
                                                 .toList()))
             throw new Unsupported("Query payload reader has an additional layout");
-        var fallback = method(source, unknown.getNameAsString(), answer ? 1 : 2);
+        var fallback = source.method(unknown.getNameAsString(), answer ? 1 : 2);
         String buffer = fallback.getParameter(answer ? 0 : 1).getNameAsString();
         var statements = fallback.getBody().orElseThrow().getStatements();
         if (!fallback.isStatic()
@@ -183,7 +183,7 @@ final class LoginQueryAnalyzer {
             discardedName = analyzer.index.resolve(value.getTypeAsString(), source);
         else throw new Unsupported("Unknown discarded query value");
         var discardedSource = analyzer.index.source(discardedName);
-        var discardedWriter = method(discardedSource, "write");
+        var discardedWriter = discardedSource.method("write", 1);
         if (!(discardedSource.declaration() instanceof RecordDeclaration record)
                 || record.getParameters().size() != (answer ? 0 : 1)
                 || discardedWriter.getBody().isEmpty()
@@ -234,19 +234,6 @@ final class LoginQueryAnalyzer {
                         "remainingBytes(2147483647)",
                         projection)));
         return List.copyOf(fields);
-    }
-
-    private MethodDeclaration method(SourceIndex.Source source, String name) {
-        return method(source, name, 1);
-    }
-
-    private MethodDeclaration method(SourceIndex.Source source, String name, int parameters) {
-        var methods = source.declaration().getMethodsByName(name).stream()
-                .filter(m -> m.getParameters().size() == parameters)
-                .toList();
-        if (methods.size() != 1 || methods.getFirst().getBody().isEmpty())
-            throw new Unsupported("Ambiguous query helper: " + name);
-        return methods.getFirst();
     }
 
     private Expression returned(MethodDeclaration method) {

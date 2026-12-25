@@ -26,6 +26,33 @@ class ModelExtractorTest {
     }
 
     @Test
+    void vectorLambdasAllowRenamedParametersButRequireTheSameBufferAndCoordinateOrder() throws Exception {
+        String body = """
+                import net.minecraft.world.phys.Vec3;
+                record Position(Optional<Vec3> pos) {
+                    Position(FriendlyByteBuf in) {
+                        this(in.readOptional(buf -> { return new Vec3(buf.readDouble(), buf.readDouble(), buf.readDouble()); }));
+                    }
+                    void write(FriendlyByteBuf out) {
+                        out.writeOptional(this.pos, (target, point) -> {
+                            target.writeDouble(point.x());
+                            target.writeDouble(point.y());
+                            target.writeDouble(point.z());
+                        });
+                    }
+                }
+                """;
+        String codec = "Packet.codec(Position::write, Position::new)";
+        var layout = extract("example.Position", body, codec);
+        assertEquals("optional<VECTOR3>", layout.fields().getFirst().read().shape());
+        for (String invalid : List.of(
+                body.replace("point.x()", "point.z()"),
+                body.replace("new Vec3(buf.", "new Vec3(other."),
+                body.replace("import net.minecraft.world.phys", "import other")))
+            assertThrows(SourceIndex.Unsupported.class, () -> extract("example.Position", invalid, codec));
+    }
+
+    @Test
     void directFieldLayoutDoesNotNeedAnImperativeProgram() throws Exception {
         var layout = extract("net.minecraft.fixture.Value", """
                 record Value(int count) {
@@ -75,7 +102,7 @@ class ModelExtractorTest {
         var failure = assertThrows(
                 SourceIndex.Unsupported.class, () -> extract("net.minecraft.fixture.Value", "class Value {}", "42"));
         assertEquals("Unsupported codec declaration: 42", failure.getMessage());
-        assertFalse(ProgramLowerer.accepts(StaticJavaParser.parseExpression("42")));
+        assertFalse(CodecMethods.accepts(StaticJavaParser.parseExpression("42")));
     }
 
     @Test

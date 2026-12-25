@@ -7,7 +7,9 @@ import com.github.javaparser.ast.Modifier;
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.Parameter;
 import com.github.javaparser.ast.expr.EnclosedExpr;
+import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.IntegerLiteralExpr;
+import com.github.javaparser.ast.expr.LambdaExpr;
 import com.github.javaparser.ast.expr.LongLiteralExpr;
 import com.github.javaparser.ast.expr.MethodReferenceExpr;
 import com.github.javaparser.ast.expr.NameExpr;
@@ -15,6 +17,7 @@ import com.github.javaparser.ast.expr.SimpleName;
 import com.github.javaparser.ast.expr.StringLiteralExpr;
 import com.github.javaparser.ast.expr.VariableDeclarationExpr;
 import com.github.javaparser.ast.stmt.BlockStmt;
+import com.github.javaparser.ast.stmt.ReturnStmt;
 import com.github.javaparser.ast.type.ClassOrInterfaceType;
 import com.github.javaparser.ast.type.Type;
 import java.util.HashMap;
@@ -25,8 +28,9 @@ import java.util.Optional;
 import org.stackanvil.packetforge.generator.SourceIndex.Unsupported;
 
 /**
- * Matches syntax with dollar-prefixed identifier and type bindings. Operators, calls, argument order,
- * and statement counts remain exact; patterns have no expression or statement wildcards.
+ * Matches Java syntax. In {@code $$codec.decode($input)}, {@code $input} binds one name and
+ * {@code $$codec} captures a whole expression for the caller to analyze. Repeated bindings must agree.
+ * Keep calls, argument order and statement counts explicit. Never ignore a captured wire operation.
  *
  * <p>Comments, parentheses, final local modifiers, and single-statement braces do not affect matches.
  */
@@ -54,11 +58,27 @@ final class AstPattern {
         return new Bindings();
     }
 
+    /** Bind parameters by position, then compare the body. A single return is an expression lambda. */
+    Optional<Bindings> matchLambda(Node actual, String... roles) {
+        if (!(actual instanceof LambdaExpr lambda) || lambda.getParameters().size() != roles.length)
+            return Optional.empty();
+        var known = bindings();
+        for (int i = 0; i < roles.length; i++)
+            known = known.withName(roles[i], lambda.getParameter(i).getNameAsString());
+        if (pattern instanceof Expression) {
+            if (unwrap(lambda.getBody()) instanceof ReturnStmt returned)
+                return match(returned.getExpression().orElse(null), known);
+            return match(lambda.getExpressionBody().orElse(null), known);
+        }
+        return match(lambda.getBody(), known);
+    }
+
     Optional<Bindings> match(Node actual) {
         return match(actual, bindings());
     }
 
     Optional<Bindings> match(Node actual, Bindings known) {
+        if (actual == null) return Optional.empty();
         var bindings = new Bindings(known);
         return matches(pattern, actual, bindings) ? Optional.of(bindings) : Optional.empty();
     }
@@ -94,6 +114,10 @@ final class AstPattern {
                 && type.getTypeArguments().isEmpty()) {
             return actual instanceof Type actualType
                     && bindings.bindType(type.getNameAsString().substring(1), actualType);
+        }
+        if (expected instanceof NameExpr capture && capture.getNameAsString().startsWith("$$")) {
+            return actual instanceof Expression expression
+                    && bindings.bindExpression(capture.getNameAsString().substring(2), expression);
         }
         if (expected instanceof NameExpr name && name.getNameAsString().startsWith("$")) {
             return actual instanceof NameExpr value
@@ -151,6 +175,7 @@ final class AstPattern {
 
     static final class Bindings {
         private final Map<String, String> names = new HashMap<>();
+        private final Map<String, Expression> expressions = new HashMap<>();
         private final Map<String, Type> types = new HashMap<>();
 
         private Bindings() {}
@@ -158,6 +183,7 @@ final class AstPattern {
         private Bindings(Bindings source) {
             names.putAll(source.names);
             types.putAll(source.types);
+            expressions.putAll(source.expressions);
         }
 
         Bindings withName(String key, String value) {
@@ -169,6 +195,19 @@ final class AstPattern {
         String name(String key) {
             return Optional.ofNullable(names.get(key))
                     .orElseThrow(() -> new IllegalArgumentException("Unbound name: " + key));
+        }
+
+        Expression expression(String key) {
+            return Optional.ofNullable(expressions.get(key))
+                    .orElseThrow(() -> new IllegalArgumentException("Unbound expression: " + key))
+                    .clone();
+        }
+
+        private boolean bindExpression(String key, Expression value) {
+            Expression normalized = value.clone();
+            normalized.walk(Node::removeComment);
+            Expression previous = expressions.putIfAbsent(key, normalized);
+            return previous == null || previous.equals(normalized);
         }
 
         Type type(String key) {
