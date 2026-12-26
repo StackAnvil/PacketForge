@@ -27,7 +27,6 @@ import org.stackanvil.packetforge.generator.schema.CodecAst;
 import org.stackanvil.packetforge.generator.schema.ComponentReferences;
 import org.stackanvil.packetforge.generator.schema.Schema;
 import org.stackanvil.packetforge.generator.schema.SchemaGraph;
-import org.stackanvil.packetforge.generator.schema.Wires;
 
 public final class Emitter {
     private static final String PACKAGE = "org.stackanvil.packetforge.protocol";
@@ -197,7 +196,7 @@ public final class Emitter {
         for (var dispatch : dispatches) {
             var wire = dispatch.implementation();
             codecs.addFieldWithInitializer(
-                    type("PacketCodec<" + Wires.boxed(wire.type()) + ">"),
+                    type("PacketCodec<" + wire.javaType().boxed() + ">"),
                     dispatch.name(),
                     CodecAst.lazy(wire.codec()),
                     PUBLIC,

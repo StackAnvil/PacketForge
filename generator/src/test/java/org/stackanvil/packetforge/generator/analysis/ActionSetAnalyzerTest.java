@@ -8,6 +8,7 @@ import java.nio.file.Path;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.stackanvil.packetforge.generator.minecraft.MinecraftNames;
 import org.stackanvil.packetforge.generator.schema.Schema;
 import org.stackanvil.packetforge.generator.source.SourceIndex;
 
@@ -67,7 +68,7 @@ class ActionSetAnalyzerTest {
                 .extract(
                         StaticJavaParser.parseExpression("Packet.codec(Batch::write, Batch::new)"),
                         source,
-                        analyzer.index.generated(source.name()));
+                        MinecraftNames.generated(source));
     }
 
     @Test

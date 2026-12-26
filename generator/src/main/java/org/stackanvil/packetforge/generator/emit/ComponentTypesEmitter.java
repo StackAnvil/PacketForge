@@ -16,7 +16,6 @@ import java.util.HashSet;
 import java.util.Locale;
 import org.stackanvil.packetforge.generator.schema.CodecAst;
 import org.stackanvil.packetforge.generator.schema.Schema.Dispatch;
-import org.stackanvil.packetforge.generator.schema.Wires;
 import org.stackanvil.packetforge.generator.source.JavaAst;
 import org.stackanvil.packetforge.generator.source.SourceIndex.Unsupported;
 
@@ -42,7 +41,7 @@ final class ComponentTypesEmitter {
             names.add(name);
             declaration.addFieldWithInitializer(
                     parsed(parser.parseType(
-                            "DataComponentType<" + Wires.boxed(branch.value().type()) + ">")),
+                            "DataComponentType<" + branch.value().javaType().boxed() + ">")),
                     name,
                     JavaAst.object(
                             JavaAst.classType("DataComponentType").setDiamondOperator(),

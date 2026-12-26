@@ -1,6 +1,5 @@
 package org.stackanvil.packetforge.generator.analysis;
 
-import static org.stackanvil.packetforge.generator.schema.Wires.boxed;
 import static org.stackanvil.packetforge.generator.source.SourceIndex.Unsupported;
 
 import com.github.javaparser.ast.body.*;
@@ -36,7 +35,8 @@ record DispatchAnalyzer(Analyzer analyzer) {
         if (analyzer.dispatches.containsKey(name)) return reference(analyzer.dispatches.get(name));
         if (!analyzer.activeDispatches.add(name))
             return new Wire(
-                    "org.stackanvil.packetforge.commons.Variant<" + boxed(key.type()) + ">",
+                    "org.stackanvil.packetforge.commons.Variant<"
+                            + key.javaType().boxed() + ">",
                     CodecAst.table(name),
                     new WireShape.Reference(WireShape.Kind.DISPATCH, name));
         try {
@@ -50,7 +50,8 @@ record DispatchAnalyzer(Analyzer analyzer) {
             else if (key.kind().is(WireShape.Kind.REGISTRY)) cases = registry(dispatch, key, accessor, owner, source);
             else if (key.kind().registryUnion()) cases = union(key, accessor, owner);
             else throw new Unsupported("Unknown dispatch key codec: " + dispatch);
-            String type = "org.stackanvil.packetforge.commons.Variant<" + boxed(key.type()) + ">";
+            String type = "org.stackanvil.packetforge.commons.Variant<"
+                    + key.javaType().boxed() + ">";
             Wire implementation = new Wire(
                     type, CodecAst.dispatch(key, cases, null), new WireShape.Reference(WireShape.Kind.DISPATCH, name));
             String sourceField = "STREAM_CODEC";

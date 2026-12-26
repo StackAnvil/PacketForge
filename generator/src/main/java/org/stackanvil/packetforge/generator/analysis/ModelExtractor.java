@@ -23,14 +23,72 @@ import org.stackanvil.packetforge.generator.source.SourceIndex;
 record ModelExtractor(Analyzer analyzer) {
 
     ModelLayout extract(Expression codec, SourceIndex.Source source, String generatedName) {
-        var result = specialized(codec, source, generatedName);
-        if (result instanceof Match.Absent)
-            return general(codec, source, generatedName).require();
-        return analyzer.counted("layout.specialized", result.require());
+        var failures = new StringJoiner("; ");
+        for (var rule : Rule.values()) {
+            var result = apply(rule, codec, source, generatedName);
+            switch (result) {
+                case Match.Success(var layout) -> {
+                    return analyzer.counted(rule.counter(), layout);
+                }
+                case Match.Invalid(var detail) -> {
+                    if (rule == Rule.PROGRAM)
+                        throw new SourceIndex.InvalidLayout(failures.add("imperative: " + detail)
+                                .add("projection: skipped after a proven wire mismatch")
+                                .toString());
+                    throw new SourceIndex.InvalidLayout(detail);
+                }
+                case Match.Absent(var reason) -> {
+                    if (rule == Rule.DECLARATIVE)
+                        failures.add(
+                                reason.isEmpty()
+                                        ? "Unsupported codec declaration: " + Analyzer.shortText(codec)
+                                        : reason);
+                    else if (!reason.isEmpty()) failures.add(rule.label + ": " + reason);
+                }
+            }
+        }
+        throw new Unsupported(failures.toString());
     }
 
-    private Match<ModelLayout> selected(String name, Match<ModelLayout> result) {
-        return result instanceof Match.Success ? analyzer.counted(name, result) : result;
+    /** Declaration order is precedence. Only an absent match permits fallback. */
+    enum Rule {
+        SPECIALIZED(""),
+        DECLARATIVE(""),
+        COMPOSITE(""),
+        ENUM("enum operation"),
+        PROGRAM("imperative"),
+        PROJECTION("projection");
+        final String label;
+
+        Rule(String label) {
+            this.label = label;
+        }
+
+        String counter() {
+            return "layout." + name().toLowerCase(java.util.Locale.ROOT);
+        }
+    }
+
+    private Match<ModelLayout> apply(Rule rule, Expression codec, SourceIndex.Source source, String generated) {
+        return switch (rule) {
+            case SPECIALIZED -> specialized(codec, source, generated);
+            case DECLARATIVE -> declarative(codec, source);
+            case COMPOSITE ->
+                isStreamFactory(codec, "composite")
+                        ? dedicated(() -> fieldsFromModel(analyzer.compositeWire((MethodCallExpr) codec, source)))
+                        : new Match.Absent<>("");
+            case ENUM -> {
+                var enums = new EnumOperationAnalyzer(analyzer);
+                yield enums.accepts(codec, source)
+                        ? Match.probe(() -> ModelLayout.fields(enums.lower(codec, source)))
+                        : new Match.Absent<>("");
+            }
+            case PROGRAM -> imperative(codec, source, generated);
+            case PROJECTION ->
+                CodecMethods.accepts(codec)
+                        ? Match.probe(() -> ModelLayout.fields(new LinearWireProjection(analyzer).lower(codec, source)))
+                        : new Match.Absent<>("");
+        };
     }
 
     private Match<ModelLayout> dedicated(Supplier<ModelLayout> rule) {
@@ -38,61 +96,22 @@ record ModelExtractor(Analyzer analyzer) {
         return result instanceof Match.Absent(var reason) ? new Match.Invalid<>(reason) : result;
     }
 
+    private Match<ModelLayout> special(String feature, Supplier<ModelLayout> rule) {
+        return dedicated(() -> analyzer.counted("special." + feature, rule.get()));
+    }
+
     private Match<ModelLayout> specialized(Expression codec, SourceIndex.Source source, String generatedName) {
         if (CommandPacketAnalyzer.accepts(codec, source))
-            return dedicated(() -> {
-                var lowered = new CommandPacketAnalyzer(analyzer).lower(codec, source);
-                return new ModelLayout(lowered.fields(), null, lowered.validations(), "");
-            });
+            return special("command", () -> new CommandPacketAnalyzer(analyzer).lower(codec, source));
         if (!(codec instanceof MethodCallExpr call)
                 || !call.getNameAsString().equals("codec")
                 || !CodecMethods.accepts(codec)) return new Match.Absent<>("");
         if (ActionSetAnalyzer.accepts(source))
-            return dedicated(
-                    () -> ModelLayout.program(new ActionSetAnalyzer(analyzer).lower(codec, source, generatedName)));
+            return special("actions", () -> new ActionSetAnalyzer(analyzer).lower(codec, source, generatedName));
         if (LoginQueryAnalyzer.accepts(source))
-            return dedicated(() -> ModelLayout.fields(new LoginQueryAnalyzer(analyzer).lower(codec, source)));
+            return special(
+                    "loginQuery", () -> ModelLayout.fields(new LoginQueryAnalyzer(analyzer).lower(codec, source)));
         return new Match.Absent<>("");
-    }
-
-    private Match<ModelLayout> general(Expression codec, SourceIndex.Source source, String generatedName) {
-        var direct = declarative(codec, source);
-        if (!(direct instanceof Match.Absent(var reason))) return selected("layout.declarative", direct);
-        if (isStreamFactory(codec, "composite"))
-            return selected(
-                    "layout.composite",
-                    dedicated(() -> fieldsFromModel(analyzer.compositeWire((MethodCallExpr) codec, source))));
-
-        var failures = new StringJoiner("; ");
-        failures.add(reason.isEmpty() ? "Unsupported codec declaration: " + Analyzer.shortText(codec) : reason);
-        var enums = new EnumOperationAnalyzer(analyzer);
-        if (enums.accepts(codec, source)) {
-            var result = Match.probe(() -> ModelLayout.fields(enums.lower(codec, source)));
-            if (!(result instanceof Match.Absent(var detail))) return selected("layout.enum", result);
-            failures.add("enum operation: " + detail);
-        }
-
-        var program = imperative(codec, source, generatedName);
-        switch (program) {
-            case Match.Success success -> {
-                return analyzer.counted("layout.program", program);
-            }
-            case Match.Invalid(var detail) -> {
-                failures.add("imperative: " + detail);
-                failures.add("projection: skipped after a proven wire mismatch");
-                return new Match.Invalid<>(failures.toString());
-            }
-            case Match.Absent(var detail) -> {
-                if (!detail.isEmpty()) failures.add("imperative: " + detail);
-            }
-        }
-        if (CodecMethods.accepts(codec)) {
-            var projection =
-                    Match.probe(() -> ModelLayout.fields(new LinearWireProjection(analyzer).lower(codec, source)));
-            if (!(projection instanceof Match.Absent(var detail))) return selected("layout.projection", projection);
-            failures.add("projection: " + detail);
-        }
-        return new Match.Absent<>(failures.toString());
     }
 
     private Match<ModelLayout> declarative(Expression codec, SourceIndex.Source source) {
@@ -104,7 +123,7 @@ record ModelExtractor(Analyzer analyzer) {
             if (call.getScope().orElse(null) instanceof NameExpr scope
                     && Set.of("Packet", "StreamCodec", "CustomPacketPayload").contains(scope.getNameAsString())
                     && Set.of("codec", "ofMember").contains(call.getNameAsString())) {
-                return Match.probe(() -> ModelLayout.fields(analyzer.constructors.memberCodec(call, source)));
+                return Match.probe(() -> analyzer.constructors.memberCodec(call, source));
             }
             if (isConstructorMapping(call, source)) {
                 return Match.probe(() -> {
@@ -140,10 +159,7 @@ record ModelExtractor(Analyzer analyzer) {
         }
         if (codec instanceof ObjectCreationExpr anonymous
                 && anonymous.getAnonymousClassBody().isPresent()) {
-            return Match.probe(() -> {
-                var lowered = new DelegatingCodecAnalyzer(analyzer).lower(anonymous, source);
-                return new ModelLayout(lowered.fields(), null, List.of(), lowered.decodeFailure());
-            });
+            return Match.probe(() -> new DelegatingCodecAnalyzer(analyzer).lower(anonymous, source));
         }
         return new Match.Absent<>("");
     }
@@ -154,7 +170,7 @@ record ModelExtractor(Analyzer analyzer) {
                     () -> ModelLayout.fields(new PolymorphicConstructorAnalyzer(analyzer).lower(codec, source)));
         }
         if (!CodecMethods.accepts(codec)) return new Match.Absent<>("");
-        return Match.probe(() -> ModelLayout.program(new ProgramLowerer(analyzer, source, generatedName).lower(codec)));
+        return Match.probe(() -> new ProgramLowerer(analyzer, source, generatedName).lower(codec));
     }
 
     private ModelLayout fieldsFromModel(Wire wire) {

@@ -1,7 +1,6 @@
 package org.stackanvil.packetforge.generator.emit;
 
 import static com.github.javaparser.ast.Modifier.Keyword.*;
-import static org.stackanvil.packetforge.generator.schema.Wires.boxed;
 import static org.stackanvil.packetforge.generator.source.JavaAst.*;
 
 import com.github.javaparser.ast.CompilationUnit;
@@ -35,7 +34,7 @@ final class PayloadJavaEmitter {
         var unit = Emitter.unit(name.substring(0, name.lastIndexOf('.')));
         unit.addImport("io.netty.buffer.ByteBuf");
         var declaration = unit.addInterface(simple, PUBLIC, SEALED);
-        String keyType = boxed(table.key().type());
+        String keyType = table.key().javaType().boxed();
         declaration.addExtendedType(classType("TypedPayload").setTypeArguments(type(keyType)));
         var keyCodec = table.key().codec();
         var decode = block(localStatement("var", "type", call(keyCodec, "decode", name("input"))));

@@ -85,7 +85,7 @@ public final class CodecAst {
 
     public static Expression dispatch(Wire key, List<DispatchCase> cases, Wire fallback) {
         var entries = staticCallWithTypeArguments(
-                "java.util.Map", "ofEntries", List.of(Wires.boxed(key.type()), "PacketCodec<?>"));
+                "java.util.Map", "ofEntries", List.of(key.javaType().boxed(), "PacketCodec<?>"));
         for (var branch : cases)
             entries.addArgument(staticCall(
                     "java.util.Map",

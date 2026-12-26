@@ -7,6 +7,7 @@ import com.github.javaparser.ast.body.*;
 import com.github.javaparser.ast.expr.*;
 import com.github.javaparser.ast.stmt.*;
 import java.util.*;
+import org.stackanvil.packetforge.generator.minecraft.MinecraftNames;
 import org.stackanvil.packetforge.generator.schema.CodecAst;
 import org.stackanvil.packetforge.generator.schema.Schema.*;
 import org.stackanvil.packetforge.generator.schema.WireShape;
@@ -130,7 +131,7 @@ record CommandArgumentAnalyzer(Analyzer analyzer) {
         String key = template + "#argument";
         var model = analyzer.models.get(key);
         if (model == null) {
-            String generated = analyzer.index.generated(template) + "_Argument";
+            String generated = MinecraftNames.generated(analyzer.index.source(template)) + "_Argument";
             var lowered = new ProgramLowerer(analyzer, templateSource, generated).lowerSerializer(reader, writer);
             model = new Model(
                     key,

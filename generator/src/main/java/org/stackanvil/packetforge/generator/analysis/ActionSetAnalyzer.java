@@ -9,6 +9,7 @@ import com.github.javaparser.ast.body.*;
 import com.github.javaparser.ast.expr.*;
 import com.github.javaparser.ast.stmt.*;
 import java.util.*;
+import org.stackanvil.packetforge.generator.minecraft.MinecraftNames;
 import org.stackanvil.packetforge.generator.schema.CodecAst;
 import org.stackanvil.packetforge.generator.schema.Schema.*;
 import org.stackanvil.packetforge.generator.schema.Wires;
@@ -64,7 +65,7 @@ record ActionSetAnalyzer(Analyzer analyzer) {
             String readerField,
             String writerField) {}
 
-    ProgramLowerer.Lowered lower(Expression codec, SourceIndex.Source source, String generated) {
+    ModelLayout lower(Expression codec, SourceIndex.Source source, String generated) {
         var methods = CodecMethods.member(codec, source, analyzer.index);
         if (!methods.constructor()) throw new Unsupported("Expected a packet buffer constructor");
         var shape = inspect(methods, source);
@@ -93,18 +94,19 @@ record ActionSetAnalyzer(Analyzer analyzer) {
         var entry = JavaAst.staticCall("ActionSetCodecs", "entry", actions, payloads);
         var entries = CodecAst.factory("list", entry, CodecAst.unbounded());
         var bindings = new JavaFlowEmitter();
-        var maskCodec = bindings.bind(mask);
-        var entryCodec = bindings.bind(new Wire(list.type(), entries, list.kind()));
+
+        var entryCodec = new Wire(list.type(), entries, list.kind());
         var decoder = JavaAst.block(
-                CodecAst.readLocal("var", "actions", maskCodec),
-                CodecAst.readLocal("var", "entries", entryCodec),
+                JavaAst.localStatement("var", "actions", bindings.read(mask, "input")),
+                JavaAst.localStatement("var", "entries", bindings.read(entryCodec, "input")),
                 JavaAst.returnValue(JavaAst.object(generated, actions, JavaAst.name("entries"))));
         var encoder = JavaAst.block(
                 JavaAst.localStatement("var", "actions", JavaAst.call(JavaAst.name("value"), "actions")),
-                CodecAst.write(maskCodec, actions),
-                CodecAst.write(entryCodec, JavaAst.call(JavaAst.name("value"), "entries")));
+                JavaAst.expressionStatement(bindings.write(mask, "output", actions)),
+                JavaAst.expressionStatement(
+                        bindings.write(entryCodec, "output", JavaAst.call(JavaAst.name("value"), "entries"))));
         var bodies = new FlowAnalyzer(List.of("actions", "entries"), List.of(), bindings).lower(decoder, encoder);
-        return new ProgramLowerer.Lowered(
+        return ModelLayout.program(
                 List.of(
                         new Field("actions", "EnumSet<" + enumName + ">", mask, mask),
                         new Field("entries", "List<" + source.name() + ".Entry>", list, list)),
@@ -123,7 +125,7 @@ record ActionSetAnalyzer(Analyzer analyzer) {
                 methods.write(),
                 bindings.withName("output", output),
                 "Action mask or entry writer differs from reader");
-        String enumName = analyzer.index.resolve(bindings.type("Action").asString(), source);
+        String enumName = bindings.resolvedType("Action", analyzer.index, source);
         var enumSource = analyzer.index.source(enumName);
         if (!(enumSource.declaration() instanceof EnumDeclaration enumeration))
             throw new Unsupported("Action mask target is not an enum");
@@ -135,10 +137,9 @@ record ActionSetAnalyzer(Analyzer analyzer) {
                         .withName("actions", entryFactory.getParameter(0).getNameAsString()),
                 "Action entry must transfer the UUID and traverse the selected actions in order");
         for (String role : List.of("ReadAction", "WriteAction"))
-            if (!analyzer.index.resolve(entry.type(role).asString(), source).equals(enumName))
+            if (!entry.resolvesTo(role, enumName, analyzer.index, source))
                 throw new Unsupported("Entry loop uses a different enum from the action mask");
-        var builderSource = analyzer.index.source(
-                analyzer.index.resolve(entry.type("Builder").asString(), source));
+        var builderSource = analyzer.index.source(entry.resolvedType("Builder", analyzer.index, source));
         String readerField = entry.name("reader"), writerField = entry.name("writer");
         verifyBuilder(builderSource);
         EnumDispatch.captures(enumeration, "id", readerField, writerField);
@@ -181,7 +182,7 @@ record ActionSetAnalyzer(Analyzer analyzer) {
             List<Field> fields =
                     new LinearWireProjection(analyzer).lowerBodies(reads, writes, readBuffer, writeBuffer, enumSource);
             String key = enumName + "#action-" + constant.getNameAsString(),
-                    name = analyzer.index.generated(enumName) + "_" + constant.getNameAsString();
+                    name = MinecraftNames.generated(analyzer.index.source(enumName)) + "_" + constant.getNameAsString();
             var model = new Model(key, name, fields, List.of(), false, List.of(), null, constant.toString(), "");
             analyzer.models.put(key, model);
             cases.add(new DispatchCase(constant.getNameAsString(), modelWire(model)));

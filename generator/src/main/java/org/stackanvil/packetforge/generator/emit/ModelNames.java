@@ -1,7 +1,5 @@
 package org.stackanvil.packetforge.generator.emit;
 
-import com.github.javaparser.JavaParser;
-import com.github.javaparser.ParserConfiguration;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.type.Type;
 import java.util.*;
@@ -12,8 +10,7 @@ import org.stackanvil.packetforge.generator.source.SourceIndex.Unsupported;
 
 /** Derives public model names from source identities and distinguishable wire layouts. */
 final class ModelNames {
-    private final JavaParser parser =
-            new JavaParser(new ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.BLEEDING_EDGE));
+
     private final Map<String, String> names = new TreeMap<>();
     private final JavaTypeNames symbols;
 
@@ -113,7 +110,7 @@ final class ModelNames {
 
     private String label(Wire wire) {
         if (wire.kind().is(WireShape.Kind.REGISTRY)) return pascal(wire.kind().registryName());
-        Type type = parser.parseType(wire.type()).getResult().orElseThrow();
+        Type type = wire.javaType().ast();
         String label = typeLabel(type);
         var codec = wire.codec();
         if (codec instanceof MethodCallExpr call

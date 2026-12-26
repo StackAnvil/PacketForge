@@ -29,14 +29,10 @@ final class FlowAnalyzer {
     }
 
     JavaFlowEmitter.Bodies lower(BlockStmt reader, BlockStmt writer) {
-        var summary = SequenceFlow.match(bindings.render(reader.clone()), bindings.render(writer.clone()), fields);
+        var summary = SequenceFlow.match(reader, writer, fields);
         var input = new Body(false).analyze(reader, summary);
         var output = new Body(true).analyze(writer, summary);
         return bindings.emit(new CodecFlow(input, output), reader, writer, helpers.values());
-    }
-
-    private Port transfer(MethodCallExpr call) {
-        return new Port(bindings.shape(call));
     }
 
     private static Unsupported unknown(Object node) {
@@ -200,23 +196,16 @@ final class FlowAnalyzer {
         void procedure(MethodCallExpr call) {
             var scope = call.getScope().orElse(null);
             var method = call.getNameAsString();
-            if (helpers.containsKey(method)) {
-                helper(call);
+            var op = JavaFlowEmitter.Transfer.of(call).orElse(null);
+            if (op != null) {
+                if (!writing || !op.writing() || !usesBuffer(call)) throw unknown(call);
+                var argument = value(call.getArgument(1));
+                effects.add(new Write(op.port(), op.movement() ? new Member(argument, "payload") : argument));
                 return;
             }
-            if (writing
-                    && scope != null
-                    && usesBuffer(call)
-                    && call.getArguments().size() == 2) {
-                if (method.equals("encode")) {
-                    effects.add(new Write(transfer(call), value(call.getArgument(1))));
-                    return;
-                }
-                if (method.equals("write") && scope.equals(JavaAst.name("MovementCodecs"))) {
-                    effects.add(
-                            new Write(new Port("MOVEMENT_DELTA"), new Member(value(call.getArgument(1)), "payload")));
-                    return;
-                }
+            if (scope == null && helpers.containsKey(method)) {
+                helper(call);
+                return;
             }
             if (writing
                     && method.equals("ifPresent")
@@ -301,18 +290,15 @@ final class FlowAnalyzer {
         Value call(MethodCallExpr call) {
             var method = call.getNameAsString();
             var scope = call.getScope().orElse(null);
-            if (helpers.containsKey(method)) return helper(call);
-            if (scope == null) throw unknown(call);
-            if (method.equals("decode")
-                    && usesBuffer(call)
-                    && call.getArguments().size() == 1) return read(transfer(call));
-            if (method.equals("read")
-                    && scope.equals(JavaAst.name("MovementCodecs"))
-                    && usesBuffer(call)
-                    && call.getArguments().size() == 2) {
+            var op = JavaFlowEmitter.Transfer.of(call).orElse(null);
+            if (op != null) {
+                if (op.writing() || !usesBuffer(call)) throw unknown(call);
+                if (!op.movement()) return read(op.port());
                 var count = value(call.getArgument(1));
-                return new Product(List.of("stepCount", "payload"), List.of(count, read(new Port("MOVEMENT_DELTA"))));
+                return new Product(List.of("stepCount", "payload"), List.of(count, read(op.port())));
             }
+            if (scope == null && helpers.containsKey(method)) return helper(call);
+            if (scope == null) throw unknown(call);
             if (writing
                     && scope.equals(JavaAst.name("value"))
                     && fields.contains(method)

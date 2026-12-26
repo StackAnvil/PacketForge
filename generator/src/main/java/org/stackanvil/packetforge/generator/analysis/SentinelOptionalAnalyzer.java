@@ -6,6 +6,7 @@ import com.github.javaparser.ast.body.*;
 import com.github.javaparser.ast.expr.*;
 import com.github.javaparser.ast.stmt.*;
 import java.util.*;
+import org.stackanvil.packetforge.generator.minecraft.MinecraftNames;
 import org.stackanvil.packetforge.generator.schema.CodecAst;
 import org.stackanvil.packetforge.generator.schema.Schema.*;
 import org.stackanvil.packetforge.generator.source.AstPattern;
@@ -20,12 +21,15 @@ record SentinelOptionalAnalyzer(Analyzer analyzer) {
             if ($size > 0) $$payload: {} else return Optional.empty();
         }
         """);
+    private static final AstPattern LOCAL = AstPattern.statement("$Type $local = $$read;");
     private static final AstPattern RESULT = AstPattern.statement("return Optional.of($$value);");
     private static final AstPattern WRITE =
             AstPattern.statement("if ($optional.isPresent()) $$payload: {} else $output.writeByte(0);");
     private static final AstPattern ALIAS = AstPattern.statement("$Type $alias = $optional.get();");
 
-    private record ReaderShape(List<VariableDeclarator> decoded, Map<String, String> fieldNames) {}
+    private record Local(String name, Expression read) {}
+
+    private record ReaderShape(List<Local> decoded, Map<String, String> fieldNames) {}
 
     private record WriterShape(String output, String alias, BlockStmt encoded) {}
 
@@ -40,7 +44,9 @@ record SentinelOptionalAnalyzer(Analyzer analyzer) {
         if (readers.size() != 1 || writers.size() != 1) throw new Unsupported("Ambiguous optional-record methods");
         var reader = readers.getFirst();
         var writer = writers.getFirst();
-        if (!reader.getTypeAsString().startsWith("Optional<")
+        if (!reader.getType().isClassOrInterfaceType()
+                || !reader.getType().asClassOrInterfaceType().getNameWithScope().equals("Optional")
+                || reader.getType().asClassOrInterfaceType().getTypeArguments().isEmpty()
                 || reader.getParameters().size() != 1
                 || writer.getParameters().size() != 2
                 || reader.getBody().isEmpty()
@@ -52,7 +58,7 @@ record SentinelOptionalAnalyzer(Analyzer analyzer) {
         var write = writePayload(writer, optional, output, read.decoded().size());
         var fields = fields(read, write, record, input, source);
         String key = source.name() + "#sentinel";
-        String generated = analyzer.index.generated(source.name()) + "_Payload";
+        String generated = MinecraftNames.generated(source) + "_Payload";
         Model model = new Model(
                 key,
                 generated,
@@ -88,21 +94,13 @@ record SentinelOptionalAnalyzer(Analyzer analyzer) {
                         .equals(source.name())
                 || created.getArguments().size() != record.getParameters().size())
             throw new Unsupported("Invalid payload constructor");
-        var discriminator = body.getStatement(0)
-                .asExpressionStmt()
-                .getExpression()
-                .asVariableDeclarationExpr()
-                .getVariable(0);
-        List<VariableDeclarator> decoded = new ArrayList<>();
-        decoded.add(discriminator);
-        for (int i = 0; i < present.getStatements().size() - 1; i++) {
-            if (!(present.getStatement(i) instanceof ExpressionStmt expression)
-                    || !(expression.getExpression() instanceof VariableDeclarationExpr declaration)
-                    || declaration.getVariables().size() != 1
-                    || declaration.getVariable(0).getInitializer().isEmpty())
-                throw new Unsupported("Optional-record reader transforms a wire field");
-            decoded.add(declaration.getVariable(0));
-        }
+        List<Local> decoded = new ArrayList<>();
+        var first = LOCAL.require(body.getStatement(0), match, "Missing optional discriminator");
+        decoded.add(new Local(first.name("local"), first.expression("read")));
+        var statements = present.getStatements();
+        for (var local : LOCAL.requireEach(
+                statements.subList(0, statements.size() - 1), match, "Optional-record reader transforms a wire field"))
+            decoded.add(new Local(local.name("local"), local.expression("read")));
         Map<String, String> fieldNames = new HashMap<>();
         for (int i = 0; i < created.getArguments().size(); i++) {
             if (!(created.getArgument(i) instanceof NameExpr name)
@@ -130,20 +128,24 @@ record SentinelOptionalAnalyzer(Analyzer analyzer) {
         List<Field> fields = new ArrayList<>();
         for (int i = 0; i < read.decoded().size(); i++) {
             var variable = read.decoded().get(i);
-            String fieldName = read.fieldNames().get(variable.getNameAsString());
+            String fieldName = read.fieldNames().get(variable.name());
             if (fieldName == null) throw new Unsupported("Optional-record reader discards a wire field");
-            Expression expression = staticBuffer(variable.getInitializer().orElseThrow(), input, false);
-            Wire readWire = analyzer.buffers.read(expression, input, source);
+            Expression expression = staticBuffer(variable.read(), input, false);
+
             if (!(write.encoded().getStatement(i + 1) instanceof ExpressionStmt statement)
                     || !(statement.getExpression() instanceof MethodCallExpr operation))
                 throw new Unsupported("Optional-record writer transforms a wire field");
             operation = (MethodCallExpr) staticBuffer(operation, write.output(), true);
             for (var field : operation.findAll(FieldAccessExpr.class))
                 if (field.getScope().toString().equals(write.alias())) field.setScope(new ThisExpr());
-            Wire writeWire = analyzer.buffers.write(operation, write.output(), fieldName, readWire, source);
-            if (!readWire.type().equals(writeWire.type()) || !readWire.shape().equals(writeWire.shape()))
-                throw new Unsupported("Optional-record reader and writer wire types differ");
-            fields.add(new Field(fieldName, Analyzer.declaredType(fieldName, source), readWire, writeWire));
+            fields.add(analyzer.buffers.field(
+                    fieldName,
+                    Analyzer.declaredType(fieldName, source),
+                    expression,
+                    input,
+                    operation,
+                    write.output(),
+                    source));
         }
         if (fields.size() != record.getParameters().size())
             throw new Unsupported("Optional-record layout omits fields");

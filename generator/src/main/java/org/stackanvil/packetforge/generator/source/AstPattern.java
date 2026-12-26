@@ -29,6 +29,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.function.Function;
 import org.stackanvil.packetforge.generator.source.SourceIndex.Unsupported;
 
 /**
@@ -134,6 +135,11 @@ public final class AstPattern {
         if (actual == null) return Optional.empty();
         var bindings = new Bindings(known);
         return matches(pattern, actual, bindings) ? Optional.of(bindings) : Optional.empty();
+    }
+
+    /** Each element starts from the same outer bindings. No element may be skipped. */
+    public List<Bindings> requireEach(List<? extends Node> nodes, Bindings known, String reason) {
+        return nodes.stream().map(node -> require(node, known, reason)).toList();
     }
 
     public Bindings require(Node actual, Bindings known, String reason) {
@@ -321,8 +327,19 @@ public final class AstPattern {
             return pattern.match(expression(key), this);
         }
 
+        public <T> T capture(String key, Function<Expression, T> resolve) {
+            return resolve.apply(expression(key));
+        }
+
+        public String resolvedType(String key, SourceIndex index, SourceIndex.Source source) {
+            var captured = type(key);
+            if (!(captured instanceof ClassOrInterfaceType named))
+                throw new Unsupported("Expected named type for " + key);
+            return index.resolve(named.getNameWithScope(), source);
+        }
+
         public boolean resolvesTo(String key, String expected, SourceIndex index, SourceIndex.Source source) {
-            return index.resolve(type(key).asString(), source).equals(expected);
+            return resolvedType(key, index, source).equals(expected);
         }
 
         public Type type(String key) {

@@ -8,6 +8,7 @@ import java.nio.file.Path;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.stackanvil.packetforge.generator.minecraft.MinecraftNames;
 import org.stackanvil.packetforge.generator.schema.Schema;
 import org.stackanvil.packetforge.generator.source.SourceIndex;
 
@@ -24,7 +25,7 @@ class ModelExtractorTest {
                 .extract(
                         StaticJavaParser.parseExpression(codec),
                         analyzer.index.source(name),
-                        analyzer.index.generated(name));
+                        MinecraftNames.generated(analyzer.index.source(name)));
     }
 
     @Test

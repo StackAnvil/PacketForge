@@ -3,7 +3,6 @@ package org.stackanvil.packetforge.generator.analysis;
 import static org.stackanvil.packetforge.generator.analysis.Analyzer.shortText;
 import static org.stackanvil.packetforge.generator.analysis.BufferOperations.scalar;
 import static org.stackanvil.packetforge.generator.schema.Wires.VECTOR;
-import static org.stackanvil.packetforge.generator.schema.Wires.boxed;
 import static org.stackanvil.packetforge.generator.schema.Wires.container;
 import static org.stackanvil.packetforge.generator.schema.Wires.either;
 import static org.stackanvil.packetforge.generator.schema.Wires.string;
@@ -212,11 +211,11 @@ final class CodecRules {
 
     private record Operands(Analyzer analyzer, SourceIndex.Source source, AstPattern.Bindings captures, Scope scope) {
         Expression expr(String name) {
-            return scope.scalar().apply(captures.expression(name));
+            return captures.capture(name, scope.scalar());
         }
 
         Wire wire(String name) {
-            return scope.codec().apply(captures.expression(name));
+            return captures.capture(name, scope.codec());
         }
 
         Wire inner() {
@@ -224,7 +223,7 @@ final class CodecRules {
         }
 
         String limit() {
-            return analyzer.integer(expr("max"), source);
+            return captures.capture("max", scope.scalar().andThen(e -> analyzer.integer(e, source)));
         }
 
         Wire optional() {
@@ -241,7 +240,8 @@ final class CodecRules {
         Wire holder() {
             Wire direct = inner();
             return new Wire(
-                    "org.stackanvil.packetforge.commons.RegistryValue<" + boxed(direct.type()) + ">",
+                    "org.stackanvil.packetforge.commons.RegistryValue<"
+                            + direct.javaType().boxed() + ">",
                     CodecAst.factory("registryValue", direct.codec()),
                     "holder(" + expr("key") + ")<" + direct.shape() + ">");
         }
@@ -249,7 +249,8 @@ final class CodecRules {
         Wire map(String max) {
             Wire key = wire("key"), value = wire("value");
             return new Wire(
-                    "java.util.Map<" + boxed(key.type()) + ", " + boxed(value.type()) + ">",
+                    "java.util.Map<" + key.javaType().boxed() + ", "
+                            + value.javaType().boxed() + ">",
                     CodecAst.factory("map", key.codec(), value.codec(), CodecAst.number(max)),
                     new WireShape.Container("map", List.of(key.kind(), value.kind())));
         }
@@ -314,7 +315,7 @@ final class CodecRules {
 
     private static Wire fixedList(Wire inner, String size) {
         return new Wire(
-                "java.util.List<" + boxed(inner.type()) + ">",
+                "java.util.List<" + inner.javaType().boxed() + ">",
                 CodecAst.factory("fixedList", inner.codec(), CodecAst.number(size)),
                 "fixedList(" + size + ")<" + inner.shape() + ">");
     }

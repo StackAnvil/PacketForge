@@ -1,18 +1,16 @@
 package org.stackanvil.packetforge.generator.schema;
 
-import com.github.javaparser.JavaParser;
-import com.github.javaparser.ParserConfiguration;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.type.Type;
 import java.util.*;
 import org.stackanvil.packetforge.generator.schema.Schema.*;
 import org.stackanvil.packetforge.generator.source.JavaAst;
 import org.stackanvil.packetforge.generator.source.SourceIndex.Unsupported;
+import org.stackanvil.packetforge.generator.source.TypeRef;
 
 /** Replaces physical component registry IDs with the canonical typed keys in public value fields. */
 public final class ComponentReferences {
-    private final JavaParser parser =
-            new JavaParser(new ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.BLEEDING_EDGE));
+
     private final String table;
 
     public ComponentReferences(List<Dispatch> tables) {
@@ -52,7 +50,7 @@ public final class ComponentReferences {
         if (!uses(wire.kind())) return wire;
         if (table.isEmpty())
             throw new Unsupported("Unresolved component registry for public reference: " + wire.shape());
-        var value = lower(parser.parseType(wire.type()).getResult().orElseThrow(), wire.codec(), wire.kind());
+        var value = lower(wire.javaType().ast(), wire.codec(), wire.kind());
         return new Wire(value.type().toString(), value.codec(), wire.kind(), wire.projection());
     }
 
@@ -65,9 +63,7 @@ public final class ComponentReferences {
                     || !JavaAst.qualified("WireCodecs.VAR_INT").equals(codec))
                 throw new Unsupported("Unknown component registry reference: " + shape);
             return new Value(
-                    parser.parseType("org.stackanvil.packetforge.commons.DataComponentType<?>")
-                            .getResult()
-                            .orElseThrow(),
+                    new TypeRef("org.stackanvil.packetforge.commons.DataComponentType<?>").ast(),
                     JavaAst.staticCall("ComponentCodecs", "type", CodecAst.tableMethod(table, "_types")));
         }
 

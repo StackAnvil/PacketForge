@@ -5,6 +5,7 @@ import java.util.*;
 import org.stackanvil.packetforge.generator.schema.Schema.Field;
 import org.stackanvil.packetforge.generator.schema.Schema.Model;
 import org.stackanvil.packetforge.generator.source.JavaAst;
+import org.stackanvil.packetforge.generator.source.TypeRef;
 
 /** Constructor parameter sets that retain the canonical record's validation and field order. */
 final class RecordConstruction {
@@ -15,7 +16,8 @@ final class RecordConstruction {
 
     static List<Field> required(List<Field> fields) {
         return fields.stream()
-                .filter(field -> !OPTIONAL_TYPES.contains(erasure(field.read().type())))
+                .filter(field ->
+                        !OPTIONAL_TYPES.contains(field.read().javaType().erasure()))
                 .toList();
     }
 
@@ -30,22 +32,18 @@ final class RecordConstruction {
         return model.fields().stream()
                 .<Expression>map(field -> names.contains(field.name())
                         ? JavaAst.name(field.name())
-                        : emptyValue(erasure(field.read().type())))
+                        : emptyValue(field.read().javaType().erasure()))
                 .toList();
     }
 
     static boolean matchesCanonicalPayload(List<Field> fields, String payloadType) {
-        return fields.size() == 1 && erasure(fields.getFirst().read().type()).equals(erasure(payloadType));
+        return fields.size() == 1
+                && fields.getFirst().read().javaType().erasure().equals(new TypeRef(payloadType).erasure());
     }
 
     private static Expression emptyValue(String type) {
         if (!OPTIONAL_TYPES.contains(type))
             throw new IllegalArgumentException("Required constructor value missing for " + type);
         return JavaAst.staticCall(type, "empty");
-    }
-
-    private static String erasure(String type) {
-        int arguments = type.indexOf('<');
-        return arguments < 0 ? type : type.substring(0, arguments) + type.substring(type.lastIndexOf('>') + 1);
     }
 }

@@ -7,7 +7,6 @@ import com.github.javaparser.ast.body.ConstructorDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.RecordDeclaration;
 import com.github.javaparser.ast.expr.*;
-import com.github.javaparser.ast.stmt.Statement;
 import java.util.List;
 import org.stackanvil.packetforge.generator.schema.CodecAst;
 import org.stackanvil.packetforge.generator.schema.Schema.Field;
@@ -21,7 +20,6 @@ import org.stackanvil.packetforge.generator.source.SourceIndex;
 
 /** Recognizes command node flags, registry payloads, and the two graph validation passes. */
 record CommandPacketAnalyzer(Analyzer analyzer) {
-    record Lowered(List<Field> fields, List<Statement> validations) {}
 
     private static final AstPattern PACKET_CODEC = AstPattern.expression("""
             StreamCodec.composite(
@@ -130,7 +128,7 @@ record CommandPacketAnalyzer(Analyzer analyzer) {
         return PACKET_CODEC.match(codec).isPresent();
     }
 
-    Lowered lower(Expression codec, SourceIndex.Source source) {
+    ModelLayout lower(Expression codec, SourceIndex.Source source) {
         var layout = inspect(codec, source);
         if (!layout.registryBacked())
             return analyzer.counted(
@@ -164,7 +162,7 @@ record CommandPacketAnalyzer(Analyzer analyzer) {
         return new Layout(entry, header.name("readStub"), mapped.isPresent());
     }
 
-    private Lowered legacyNodes(SourceIndex.Source entry, Wire table) {
+    private ModelLayout legacyNodes(SourceIndex.Source entry, Wire table) {
         String name = table.kind().reference(WireShape.Kind.DISPATCH);
         Wire entries = new Wire(
                 "java.util.List<org.stackanvil.packetforge.commons.CommandNode>",
@@ -176,9 +174,9 @@ record CommandPacketAnalyzer(Analyzer analyzer) {
         return nodes(entry, entries);
     }
 
-    private Lowered nodes(SourceIndex.Source entry, Wire entries) {
+    private ModelLayout nodes(SourceIndex.Source entry, Wire entries) {
         Wire root = new Wire("int", JavaAst.qualified("WireCodecs.VAR_INT"), "VAR_INT");
-        return new Lowered(
+        return ModelLayout.validated(
                 List.of(
                         new Field("entries", "List<" + entry.name() + ">", entries, entries),
                         new Field("rootIndex", "int", root, root)),
@@ -187,7 +185,7 @@ record CommandPacketAnalyzer(Analyzer analyzer) {
     }
 
     // The branch flags define each stub's role. Follow the selected codecs instead of guessing class names.
-    private Lowered registryNodes(SourceIndex.Source entry, MethodDeclaration reader, SourceIndex.Source source) {
+    private ModelLayout registryNodes(SourceIndex.Source entry, MethodDeclaration reader, SourceIndex.Source source) {
         var stubs = AstPattern.statement("""
         {
             int $type = $flags & 3;
@@ -354,8 +352,7 @@ record CommandPacketAnalyzer(Analyzer analyzer) {
     }
 
     private SourceIndex.Source capturedSource(Bindings bindings, String role, SourceIndex.Source owner) {
-        String name = bindings.type(role).asClassOrInterfaceType().getNameWithScope();
-        return analyzer.index.source(analyzer.index.resolve(name, owner));
+        return analyzer.index.source(bindings.resolvedType(role, analyzer.index, owner));
     }
 
     private void requireOwner(Bindings bindings, String role, SourceIndex.Source source, String expected) {

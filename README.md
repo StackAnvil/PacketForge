@@ -198,7 +198,13 @@ Login handlers leave all packets visible to application listeners. Applications 
 
 Run `./gradlew :protocol:generateProtocol` to trace a packet from Minecraft source to Java output. The generator reads source without loading game classes.
 
-To see which rules match the current version, run `./gradlew :generator:run --args='--rule-counts --strict'`. The generator prints counts for codec factories, model layouts and command formats. Counts include nested calls, so one packet can use a rule several times. A zero count only applies to this run. Check other supported versions and test fixtures before removing a rule.
+To see which rules match the current version, run `./gradlew :generator:run --args='--rule-counts --strict'`. The generator prints counts for codec factories, model layouts, specialized handlers and command formats. Counts include nested calls, so one packet can use a rule several times. A zero count only applies to this run. Check other supported versions and test fixtures before removing a rule.
+
+Run `./generator/audit.sh` to measure the handwritten generator and count rule matches for each cached Minecraft version. Pass a revision, such as `./generator/audit.sh HEAD~1`, to include the generator diff since that revision. The audit writes generated files under `build/audit`.
+
+The audit counts physical lines and ranks methods by length and estimated cyclomatic complexity. Each method starts at one. Branches, loops, catch clauses, nondefault switch arms and short-circuit operators add one each. The audit also lists class-based AST searches, selected Minecraft string literals and explicit unsupported cases by file. These counts help locate code for review. A diagnostic can cover many packets.
+
+To check how well javac resolves calls in the cached network sources, run `java generator/src/tools/java/CompilerProbe.java build/minecraft/26.4`. The probe disables annotation processing and stops before code generation. Check the compiler errors alongside the resolution count. A resolved call can occur in code that fails to compile.
 
 Start in `source` for Java syntax and name resolution. The `analysis` package selects codecs and builds models. `minecraft` contains the status and text rules. The `flow` package checks serialization without JavaParser or game classes. The `schema` package defines wire shapes and dependencies. Finally, `emit` builds the public Java API and resolves imports.
 
@@ -234,7 +240,7 @@ Use `AstPattern.first` for alternatives and `suffix` for a trailing statement se
 
 `SequenceFlow` checks both sides of fixed byte arrays, counted packed arrays and lists with a continuation bit. It matches the complete loops, including the count, field projections, masks and element codecs. The executor then treats the sequence as one transfer, independent of its runtime length.
 
-`JavaFlowEmitter` verifies the program before replacing bound calls with their codec expressions. This keeps helper calls, casts, clamps and allocation guards in the generated Java. The verifier checks where a narrowed or clamped value came from. It does not prove that every value survives a round trip unchanged.
+`JavaFlowEmitter.Transfer` supplies the runtime call and its wire operation. The operation stays attached when JavaParser copies the call. A matching method name alone cannot identify a transfer. The analyzer keeps Java syntax for control flow, helpers, casts and allocation guards. It releases the method bodies only after symbolic verification. The verifier checks where a narrowed or clamped value came from. It does not prove that every value survives a round trip unchanged.
 
 The executor allows up to 256 paths and 65,536 evaluation steps per codec, including replay. A mismatch or exhausted budget stops extraction with a diagnostic. An unsupported operation cannot produce an imperative codec. Independent linear projections can still recover physical fields when the source has matching, unconditional read and write sequences.
 

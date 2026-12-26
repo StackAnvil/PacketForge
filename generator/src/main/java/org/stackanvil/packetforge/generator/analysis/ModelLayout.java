@@ -16,7 +16,11 @@ record ModelLayout(List<Field> fields, Program program, List<Statement> validati
         return new ModelLayout(fields, null, List.of(), "");
     }
 
-    static ModelLayout program(ProgramLowerer.Lowered lowered) {
-        return new ModelLayout(lowered.fields(), lowered.program(), List.of(), "");
+    static ModelLayout program(List<Field> fields, Program program) {
+        return new ModelLayout(fields, program, List.of(), "");
+    }
+
+    static ModelLayout validated(List<Field> fields, List<Statement> guards) {
+        return new ModelLayout(fields, null, guards, "");
     }
 }

@@ -9,6 +9,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
+import org.stackanvil.packetforge.generator.minecraft.MinecraftNames;
 import org.stackanvil.packetforge.generator.schema.Schema.*;
 import org.stackanvil.packetforge.generator.schema.SchemaGraph;
 import org.stackanvil.packetforge.generator.source.AstPattern;
@@ -82,7 +83,7 @@ final class ProtocolRegistrations {
         String name = index.resolve(delimiter.getType().asString(), source);
         var delimiterSource = index.source(name);
         String packetName = packetName(delimiterSource);
-        Model model = new Model(name, index.generated(name), List.of(), List.of(), true);
+        Model model = new Model(name, MinecraftNames.generated(index.source(name)), List.of(), List.of(), true);
         analyzer.models.put(name, model);
         registrations.add(new Registration(
                 state,

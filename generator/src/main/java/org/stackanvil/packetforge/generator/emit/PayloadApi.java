@@ -1,9 +1,5 @@
 package org.stackanvil.packetforge.generator.emit;
 
-import static org.stackanvil.packetforge.generator.schema.Wires.boxed;
-
-import com.github.javaparser.JavaParser;
-import com.github.javaparser.ParserConfiguration;
 import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.type.ClassOrInterfaceType;
 import java.util.*;
@@ -13,6 +9,7 @@ import org.stackanvil.packetforge.generator.schema.Schema.*;
 import org.stackanvil.packetforge.generator.schema.WireShape;
 import org.stackanvil.packetforge.generator.source.JavaAst;
 import org.stackanvil.packetforge.generator.source.SourceIndex.Unsupported;
+import org.stackanvil.packetforge.generator.source.TypeRef;
 
 /** Lowers recovered wire schemas to the public API after source dependency validation. */
 final class PayloadApi {
@@ -25,8 +22,7 @@ final class PayloadApi {
     private static final String COMMONS = "org.stackanvil.packetforge.commons.";
     private static final String PACKAGE = "org.stackanvil.packetforge.protocol.payload.";
     private static final Pattern DISPATCH = Pattern.compile("dispatch:(dispatch_[0-9]+)");
-    private final JavaParser parser =
-            new JavaParser(new ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.BLEEDING_EDGE));
+
     private final Map<String, Dispatch> tables = new LinkedHashMap<>();
     private final Map<String, PayloadType> types = new LinkedHashMap<>();
 
@@ -48,7 +44,7 @@ final class PayloadApi {
                                 : branch.key().startsWith("right:") ? "right_" : "")
                         + (table.key().kind().is(WireShape.Kind.ENUM) ? branch.key() : branch.name())
                                 .replaceFirst("^minecraft:", ""));
-                if (local.equals(boxed(table.key().type()))) local += "Value";
+                if (local.equals(table.key().javaType().boxed())) local += "Value";
                 if (!cases.add(local) || table.fallback() != null && local.equals("Unknown"))
                     throw new Unsupported("Payload case names collide: " + name + "." + local);
                 names.put(branch.key(), name + "." + local);
@@ -117,7 +113,7 @@ final class PayloadApi {
         var dispatches = new ArrayList<String>();
         while (matcher.find()) dispatches.add(matcher.group(1));
         if (dispatches.isEmpty()) return wire;
-        var javaType = parser.parseType(wire.type()).getResult().orElseThrow();
+        var javaType = wire.javaType().ast();
         var candidates = javaType.findAll(ClassOrInterfaceType.class).stream()
                 .filter(t -> !t.getNameAsString().equals("CommandNode")
                         || t.getTypeArguments().isEmpty())
@@ -141,7 +137,7 @@ final class PayloadApi {
                     COMMONS + "ActionEntry<" + tables.get(table).key().type() + ", " + payload + ">";
                 default -> throw new AssertionError(candidate);
             };
-            var changed = parser.parseType(replacement).getResult().orElseThrow();
+            var changed = new TypeRef(replacement).ast();
             if (candidate == javaType) javaType = changed;
             else candidate.replace(changed);
         }

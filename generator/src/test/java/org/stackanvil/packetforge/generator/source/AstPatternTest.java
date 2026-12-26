@@ -7,6 +7,18 @@ import org.junit.jupiter.api.Test;
 
 class AstPatternTest {
     @Test
+    void sequenceChecksEveryStatementAndKeepsLocalCapturesIndependent() {
+        var read = AstPattern.statement("$Type $local = $input.readInt();");
+        var known = AstPattern.bindings().withName("input", "in");
+        var body = StaticJavaParser.parseBlock("{ int a=in.readInt(); int b=in.readInt(); }");
+        var captures = read.requireEach(body.getStatements(), known, "bad read");
+        assertEquals("a", captures.getFirst().name("local"));
+        assertEquals("b", captures.getLast().name("local"));
+        body.addStatement("int c=other.readInt();");
+        assertThrows(SourceIndex.Unsupported.class, () -> read.requireEach(body.getStatements(), known, "bad read"));
+    }
+
+    @Test
     void capturesTheReceiverButChecksEveryUseAndArgument() {
         var pattern = AstPattern.expression("pair($$codec.decode($in), $$codec.decode($in))");
         var match = pattern.match(

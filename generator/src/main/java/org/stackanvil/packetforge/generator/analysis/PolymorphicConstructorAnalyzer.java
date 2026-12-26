@@ -7,6 +7,7 @@ import com.github.javaparser.ast.body.*;
 import com.github.javaparser.ast.expr.*;
 import com.github.javaparser.ast.stmt.*;
 import java.util.*;
+import org.stackanvil.packetforge.generator.minecraft.MinecraftNames;
 import org.stackanvil.packetforge.generator.schema.Schema.*;
 import org.stackanvil.packetforge.generator.source.AstPattern;
 import org.stackanvil.packetforge.generator.source.JavaAst;
@@ -184,7 +185,8 @@ record PolymorphicConstructorAnalyzer(Analyzer analyzer) {
         if (body.isEmpty() && payloadWriter.getBody().get().isEmpty())
             payload = new Wire("org.stackanvil.packetforge.commons.Unit", JavaAst.qualified("WireCodecs.UNIT"), "UNIT");
         else {
-            String modelKey = owner + "#contents", generated = analyzer.index.generated(owner) + "_Contents";
+            String modelKey = owner + "#contents",
+                    generated = MinecraftNames.generated(analyzer.index.source(owner)) + "_Contents";
             var lowered = new ProgramLowerer(analyzer, subtype, generated)
                     .lowerBodies(
                             body,

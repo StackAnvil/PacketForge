@@ -1,6 +1,5 @@
 package org.stackanvil.packetforge.generator.analysis;
 
-import static org.stackanvil.packetforge.generator.analysis.Analyzer.declaredType;
 import static org.stackanvil.packetforge.generator.analysis.Analyzer.directField;
 import static org.stackanvil.packetforge.generator.analysis.Analyzer.shortText;
 import static org.stackanvil.packetforge.generator.source.SourceIndex.Unsupported;
@@ -23,31 +22,15 @@ final class ConstructorAnalyzer {
         this.index = analyzer.index;
     }
 
-    private record Decoded(String name, Expression value) {}
-
-    List<Field> memberCodec(MethodCallExpr call, SourceIndex.Source source) {
+    ModelLayout memberCodec(MethodCallExpr call, SourceIndex.Source source) {
         if (source.declaration() instanceof ClassOrInterfaceDeclaration clazz
                 && !clazz.getExtendedTypes().isEmpty())
             throw new Unsupported("Inherited packet/value layout: " + source.name());
-        if (call.getArguments().size() != 2
-                || !(call.getArgument(0) instanceof MethodReferenceExpr writer)
-                || !(call.getArgument(1) instanceof MethodReferenceExpr reader))
-            throw new Unsupported("Codec is not a writer/constructor pair");
-        if (!reader.getIdentifier().equals("new")
-                || !index.resolve(reader.getScope().toString(), source).equals(source.name())
-                || !index.resolve(writer.getScope().toString(), source).equals(source.name()))
-            throw new Unsupported("Codec reader is not its constructor");
-        var constructors = source.declaration().getMembers().stream()
-                .filter(x -> x instanceof ConstructorDeclaration c
-                        && c.getParameters().size() == 1
-                        && CodecMethods.buffer(c.getParameter(0).getTypeAsString()))
-                .map(x -> (ConstructorDeclaration) x)
-                .toList();
-        if (constructors.size() != 1) throw new Unsupported("Expected one buffer constructor");
-        var constructor = constructors.getFirst();
-        String input = constructor.getParameter(0).getNameAsString();
-        List<Decoded> decoded = new ArrayList<>();
-        var statements = new ArrayList<>(constructor.getBody().getStatements());
+        var methods = CodecMethods.member(call, source, index);
+        if (!methods.constructor()) throw new Unsupported("Codec reader is not its constructor");
+        String input = methods.input(), output = methods.output();
+        List<CodecHeader.Read> decoded = new ArrayList<>();
+        var statements = new ArrayList<>(methods.read().getStatements());
         List<Statement> guards = new ArrayList<>();
         while (!statements.isEmpty()
                 && statements.getLast() instanceof IfStmt guard
@@ -66,7 +49,7 @@ final class ConstructorAnalyzer {
             guards.addFirst(copy);
             statements.removeLast();
         }
-        analyzer.validations.put(source.name(), List.copyOf(guards));
+
         if (statements.size() == 1
                 && statements.get(0) instanceof ExplicitConstructorInvocationStmt invocation
                 && invocation.isThis()
@@ -74,44 +57,18 @@ final class ConstructorAnalyzer {
             if (invocation.getArguments().size() != record.getParameters().size())
                 throw new Unsupported("Record constructor arity mismatch");
             for (int i = 0; i < record.getParameters().size(); i++)
-                decoded.add(new Decoded(record.getParameter(i).getNameAsString(), invocation.getArgument(i)));
+                decoded.add(CodecHeader.Read.field(
+                        record.getParameter(i).getNameAsString(), invocation.getArgument(i), source));
         } else {
-            for (Statement statement : statements) {
-                if (!(statement instanceof ExpressionStmt expr)
-                        || !(expr.getExpression() instanceof AssignExpr assignment)
-                        || assignment.getOperator() != AssignExpr.Operator.ASSIGN)
-                    throw new Unsupported(
-                            "Reader has control flow or intermediate operations: " + shortText(statement));
-                decoded.add(new Decoded(directField(assignment.getTarget()), assignment.getValue()));
-            }
+            for (var statement : statements) decoded.add(CodecHeader.assignment(statement, source));
         }
-        List<MethodDeclaration> writers = source.declaration().getMethodsByName(writer.getIdentifier()).stream()
-                .filter(m -> m.getParameters().size() == 1
-                        && CodecMethods.buffer(m.getParameter(0).getTypeAsString()))
-                .toList();
-        if (writers.size() != 1) throw new Unsupported("Expected one buffer writer");
-        var method = writers.getFirst();
-        String output = method.getParameter(0).getNameAsString();
-        List<Field> fields = new ArrayList<>();
-        var writes = method.getBody().orElseThrow().getStatements();
-        if (writes.size() != decoded.size()) throw new Unsupported("Reader/writer operation counts differ");
-        for (int i = 0; i < writes.size(); i++) {
-            Decoded read = decoded.get(i);
-            if (!(writes.get(i) instanceof ExpressionStmt expr)
-                    || !(expr.getExpression() instanceof MethodCallExpr write))
-                throw new Unsupported("Writer has control flow or intermediate operations");
-            Wire readWire = analyzer.buffers.read(read.value(), input, source);
-            Wire writeWire = analyzer.buffers.write(write, output, read.name(), readWire, source);
-            if (!readWire.shape().equals(writeWire.shape()) || !readWire.type().equals(writeWire.type()))
-                throw new Unsupported("Reader/writer wire types differ for " + read.name());
-            fields.add(new Field(read.name(), declaredType(read.name(), source), readWire, writeWire));
-        }
+        var fields = CodecHeader.pair(analyzer, decoded, methods.write().getStatements(), input, output, source);
         Set<String> names = new HashSet<>();
         for (Field field : fields) if (!names.add(field.name())) throw new Unsupported("Repeated field assignment");
         if (source.declaration() instanceof RecordDeclaration record
                 && record.getParameters().size() != fields.size())
             throw new Unsupported("Record contains fields outside its wire layout");
-        return fields;
+        return ModelLayout.validated(fields, guards);
     }
 
     List<Statement> recordGuards(String name, List<Field> fields) {

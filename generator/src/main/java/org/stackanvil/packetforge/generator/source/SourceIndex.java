@@ -3,18 +3,33 @@ package org.stackanvil.packetforge.generator.source;
 import com.github.javaparser.JavaParser;
 import com.github.javaparser.ParserConfiguration;
 import com.github.javaparser.ast.CompilationUnit;
+import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
+import com.github.javaparser.ast.body.RecordDeclaration;
 import com.github.javaparser.ast.body.TypeDeclaration;
 import com.github.javaparser.ast.expr.Expression;
+import com.github.javaparser.ast.type.ClassOrInterfaceType;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
-/** Resolves explicit imports and nested classes without a Minecraft class loader. */
+/** Resolves explicit imports and nested classes without loading classes. */
 public final class SourceIndex {
     public record Source(String name, CompilationUnit unit, TypeDeclaration<?> declaration) {
+        public List<ClassOrInterfaceType> parents() {
+            List<ClassOrInterfaceType> parents = new ArrayList<>();
+            if (declaration instanceof RecordDeclaration record) parents.addAll(record.getImplementedTypes());
+            if (declaration instanceof ClassOrInterfaceDeclaration type) {
+                parents.addAll(type.getImplementedTypes());
+                parents.addAll(type.getExtendedTypes());
+            }
+            return parents;
+        }
+
         public Expression initializer(String field) {
             return findInitializer(field)
                     .orElseThrow(() -> new Unsupported("Missing initializer for " + name + "." + field));
@@ -87,7 +102,6 @@ public final class SourceIndex {
     }
 
     public String resolve(String name, Source context) {
-        if (name.startsWith("net.minecraft.")) return name;
         String first = name.split("\\.")[0];
         for (var imported : context.unit().getImports()) {
             if (!imported.isStatic()
@@ -103,19 +117,9 @@ public final class SourceIndex {
                 .anyMatch(x ->
                         x instanceof TypeDeclaration<?> t && t.getNameAsString().equals(first)))
             return context.name() + "." + name;
+        // Imports and nested declarations take precedence over package-name conventions.
+        if (name.contains(".") && Character.isLowerCase(name.charAt(0))) return name;
         return context.unit().getPackageDeclaration().orElseThrow().getNameAsString() + "." + name;
-    }
-
-    public String generated(String name) {
-        Source source = source(name);
-        String pkg = source.unit().getPackageDeclaration().orElseThrow().getNameAsString();
-        String local = name.substring(pkg.length() + 1).replace('.', '_');
-        String target = pkg.startsWith("net.minecraft.network.protocol.")
-                ? "packet." + pkg.substring("net.minecraft.network.protocol.".length())
-                : pkg.startsWith("net.minecraft.")
-                        ? "type." + pkg.substring("net.minecraft.".length())
-                        : "type.external." + pkg;
-        return "org.stackanvil.packetforge.protocol." + target + "." + local;
     }
 
     public static final class InvalidLayout extends Unsupported {

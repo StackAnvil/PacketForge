@@ -36,6 +36,19 @@ class FlowAnalyzerTest {
     }
 
     @Test
+    void portFollowsClonesButCannotBeForgedBySpelling() {
+        var emitter = new JavaFlowEmitter();
+        var wire =
+                new Schema.Wire("short", StaticJavaParser.parseExpression("WireCodecs.UNSIGNED_BYTE"), "UNSIGNED_BYTE");
+        var read = emitter.read(wire, "input");
+        assertEquals(
+                "BYTE",
+                JavaFlowEmitter.Transfer.of(read.clone()).orElseThrow().port().shape());
+        var unrelated = StaticJavaParser.parseExpression(read.toString()).asMethodCallExpr();
+        assertTrue(JavaFlowEmitter.Transfer.of(unrelated).isEmpty());
+    }
+
+    @Test
     void followsFlagsThroughRepeatedHelperCalls() throws Exception {
         String body = """
             class Sample {

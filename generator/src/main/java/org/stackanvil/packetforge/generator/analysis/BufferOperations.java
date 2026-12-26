@@ -189,6 +189,21 @@ final class BufferOperations {
         throw new Unsupported("Unsupported buffer read: " + shortText(call));
     }
 
+    Field field(
+            String name,
+            String type,
+            Expression reader,
+            String input,
+            MethodCallExpr writer,
+            String output,
+            SourceIndex.Source source) {
+        var decoded = read(reader, input, source);
+        var encoded = write(writer, output, name, decoded, source);
+        if (!decoded.type().equals(encoded.type()) || !decoded.kind().equals(encoded.kind()))
+            throw new Unsupported("Reader/writer wire types differ for " + name);
+        return new Field(name, type, decoded, encoded);
+    }
+
     Wire write(MethodCallExpr call, String buffer, String field, Wire read, SourceIndex.Source source) {
         if (read.kind().is(WireShape.Kind.METADATA)
                 && new EntityMetadataAnalyzer(analyzer).writes(call, buffer, field, source)) return read;

@@ -7,6 +7,7 @@ import com.github.javaparser.ast.body.*;
 import com.github.javaparser.ast.expr.*;
 import com.github.javaparser.ast.stmt.*;
 import java.util.*;
+import org.stackanvil.packetforge.generator.minecraft.MinecraftNames;
 import org.stackanvil.packetforge.generator.schema.Schema.*;
 import org.stackanvil.packetforge.generator.source.SourceIndex;
 
@@ -24,13 +25,7 @@ final class ModelResolver {
     private boolean isPacket(SourceIndex.Source source, Set<String> visited) {
         if (!visited.add(source.name())) return false;
         if (source.name().equals("net.minecraft.network.protocol.Packet")) return true;
-        List<com.github.javaparser.ast.type.ClassOrInterfaceType> parents = new ArrayList<>();
-        if (source.declaration() instanceof RecordDeclaration record) parents.addAll(record.getImplementedTypes());
-        if (source.declaration() instanceof ClassOrInterfaceDeclaration clazz) {
-            parents.addAll(clazz.getImplementedTypes());
-            parents.addAll(clazz.getExtendedTypes());
-        }
-        for (var parent : parents) {
+        for (var parent : source.parents()) {
             if (parent.getNameAsString().equals("Packet")) return true;
             try {
                 if (isPacket(index.source(index.resolve(parent.getNameWithScope(), source)), visited)) return true;
@@ -46,7 +41,8 @@ final class ModelResolver {
 
     Model model(String name, String codecField) {
         String key = codecField.equals("STREAM_CODEC") ? name : name + "#" + codecField;
-        String generated = index.generated(name) + (codecField.equals("STREAM_CODEC") ? "" : "_" + codecField);
+        String generated = MinecraftNames.generated(index.source(name))
+                + (codecField.equals("STREAM_CODEC") ? "" : "_" + codecField);
         String previousVariant = analyzer.codecVariants.put(name, key);
         try {
             return lowerModel(name, codecField, key, generated);
@@ -66,7 +62,7 @@ final class ModelResolver {
             if (declaration instanceof EnumDeclaration enumeration) {
                 Model model = new Model(
                         name,
-                        index.generated(name),
+                        MinecraftNames.generated(source),
                         List.of(),
                         enumeration.getEntries().stream()
                                 .map(EnumConstantDeclaration::getNameAsString)
@@ -91,8 +87,7 @@ final class ModelResolver {
                     });
             ModelLayout layout = new ModelExtractor(analyzer).extract(codec, source, generated);
             List<Field> fields = layout.fields();
-            List<Statement> guards = new ArrayList<>(analyzer.validations.getOrDefault(name, List.of()));
-            guards.addAll(layout.validations());
+            List<Statement> guards = new ArrayList<>(layout.validations());
             guards.addAll(analyzer.constructors.recordGuards(source, fields));
             Model model = new Model(
                     key,

@@ -1,6 +1,5 @@
 package org.stackanvil.packetforge.generator.analysis;
 
-import static org.stackanvil.packetforge.generator.schema.Wires.boxed;
 import static org.stackanvil.packetforge.generator.schema.Wires.modelWire;
 import static org.stackanvil.packetforge.generator.source.SourceIndex.Unsupported;
 
@@ -24,7 +23,6 @@ import com.github.javaparser.ast.expr.TypeExpr;
 import com.github.javaparser.ast.stmt.BlockStmt;
 import com.github.javaparser.ast.type.ClassOrInterfaceType;
 import com.github.javaparser.ast.type.Type;
-import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -36,6 +34,7 @@ import org.stackanvil.packetforge.generator.schema.Wires;
 import org.stackanvil.packetforge.generator.source.AstPattern;
 import org.stackanvil.packetforge.generator.source.JavaAst;
 import org.stackanvil.packetforge.generator.source.SourceIndex;
+import org.stackanvil.packetforge.generator.source.TypeRef;
 
 /** Resolves Java value types and constructor getters to their wire codecs. */
 final class ImperativeTypes {
@@ -87,9 +86,8 @@ final class ImperativeTypes {
         if (expression instanceof BooleanLiteralExpr) return "boolean";
         if (expression instanceof MethodCallExpr call) {
             if (AstPattern.calls(call, "get", 0) && call.getScope().isPresent()) {
-                String receiver = expressionType(call.getScope().get());
-                if (receiver != null && receiver.startsWith("Optional<"))
-                    return receiver.substring(9, receiver.length() - 1);
+                var inner = optionalElement(call.getScope().get());
+                if (inner != null) return inner;
             }
             try {
                 var target = helperOwner(call.getScope().map(Object::toString).orElse(""), call.getNameAsString());
@@ -104,16 +102,24 @@ final class ImperativeTypes {
         return null;
     }
 
+    private String optionalElement(Expression receiver) {
+        String name = expressionType(receiver);
+        if (name == null) return null;
+        var type = new TypeRef(name);
+        if (!type.erasure().equals("Optional")) return null;
+        var arguments = type.arguments();
+        return arguments.size() == 1 ? arguments.getFirst().asString() : null;
+    }
+
     Field optionalMapping(MethodCallExpr call) {
         if (!call.getNameAsString().equals("map")
                 || call.getArguments().size() != 1
                 || !(call.getArgument(0) instanceof MethodReferenceExpr reference)
                 || call.getScope().isEmpty())
             throw new Unsupported("Optional projection is not a direct getter reference");
-        String type = expressionType(call.getScope().get());
-        if (type == null || !type.startsWith("Optional<"))
-            throw new Unsupported("Optional projection receiver has no known value type");
-        Wire value = valueType(type.substring(9, type.length() - 1));
+        var element = optionalElement(call.getScope().get());
+        if (element == null) throw new Unsupported("Optional projection receiver has no known value type");
+        Wire value = valueType(element);
         if (!value.kind().is(WireShape.Kind.MODEL))
             throw new Unsupported("Optional projection does not reference a wire record");
         var model = analyzer.models.get(value.kind().reference(WireShape.Kind.MODEL));
@@ -132,13 +138,7 @@ final class ImperativeTypes {
     private boolean inherits(SourceIndex.Source value, String parent, Set<String> visited) {
         if (value.name().equals(parent)) return true;
         if (!visited.add(value.name())) return false;
-        List<ClassOrInterfaceType> parents = new ArrayList<>();
-        if (value.declaration() instanceof RecordDeclaration record) parents.addAll(record.getImplementedTypes());
-        if (value.declaration() instanceof ClassOrInterfaceDeclaration clazz) {
-            parents.addAll(clazz.getImplementedTypes());
-            parents.addAll(clazz.getExtendedTypes());
-        }
-        for (var type : parents)
+        for (var type : value.parents())
             if (inherits(
                     analyzer.index.source(analyzer.index.resolve(type.getNameWithScope(), value)), parent, visited))
                 return true;
@@ -146,14 +146,15 @@ final class ImperativeTypes {
     }
 
     Wire valueType(String name) {
-        name = name.replaceAll("@[A-Za-z0-9_.]+(?:\\([^)]*\\))?\\s*", "").strip();
+        var type = new TypeRef(name).ast();
+        name = type.asString();
         Wire simple = simpleValueType(name);
         if (simple != null) return simple;
-        if (name.endsWith("[]")) {
-            Wire component = valueType(name.substring(0, name.length() - 2));
+        if (type.isArrayType()) {
+            Wire component = valueType(type.asArrayType().getComponentType().asString());
             return new Wire(component.type() + "[]", null, "program-array<" + component.shape() + ">");
         }
-        Wire generic = genericValueType(name);
+        Wire generic = genericValueType(type);
         if (generic != null) return generic;
         return namedValueType(name);
     }
@@ -180,12 +181,11 @@ final class ImperativeTypes {
         };
     }
 
-    private Wire genericValueType(String name) {
-        var parsed = StaticJavaParser.parseType(name);
-        if (!parsed.isClassOrInterfaceType()
-                || parsed.asClassOrInterfaceType().getTypeArguments().isEmpty()) return null;
-        String raw = parsed.asClassOrInterfaceType().getNameAsString();
-        var arguments = parsed.asClassOrInterfaceType().getTypeArguments().get();
+    private Wire genericValueType(Type type) {
+        if (!(type instanceof ClassOrInterfaceType named)
+                || named.getTypeArguments().isEmpty()) return null;
+        var arguments = named.getTypeArguments().get();
+        String raw = named.getNameAsString();
         if (Set.of("Optional", "List", "Set", "Collection", "ArrayList", "HashSet")
                         .contains(raw)
                 && arguments.size() == 1)
@@ -203,7 +203,7 @@ final class ImperativeTypes {
         String kind = raw.equals("Optional") ? "optional" : raw.contains("Set") ? "set" : "list";
         String javaType = kind.equals("optional") ? "Optional" : kind.equals("set") ? "Set" : "List";
         return new Wire(
-                "java.util." + javaType + "<" + boxed(inner.type()) + ">",
+                "java.util." + javaType + "<" + inner.javaType().boxed() + ">",
                 inner.codec() == null ? null : CodecAst.container(kind, inner.codec(), "Integer.MAX_VALUE"),
                 new WireShape.Container(kind, List.of(inner.kind())));
     }
@@ -211,7 +211,8 @@ final class ImperativeTypes {
     private Wire pairType(Type firstType, Type secondType) {
         Wire first = valueType(firstType.asString()), second = valueType(secondType.asString());
         return new Wire(
-                "org.stackanvil.packetforge.commons.Pair<" + boxed(first.type()) + ", " + boxed(second.type()) + ">",
+                "org.stackanvil.packetforge.commons.Pair<" + first.javaType().boxed() + ", "
+                        + second.javaType().boxed() + ">",
                 null,
                 "program-pair<" + first.shape() + "," + second.shape() + ">");
     }

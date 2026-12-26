@@ -5,15 +5,25 @@ import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.stmt.*;
 import java.util.List;
 import java.util.function.UnaryOperator;
+import org.stackanvil.packetforge.generator.source.TypeRef;
 
 /** Source identities and recovered layouts shared by analysis and emission. */
 public final class Schema {
     private Schema() {}
 
-    public record Wire(String type, Expression codec, WireShape kind, String projection) {
+    public record Wire(TypeRef javaType, Expression codec, WireShape kind, String projection) {
+        public Wire(String type, Expression codec, WireShape kind, String projection) {
+            this(new TypeRef(type), codec, kind, projection);
+        }
+
+        public String type() {
+            return javaType.toString();
+        }
+
         /** Preserve the original fingerprint used for custom payloads and generic layouts. */
         public String identity() {
-            return "Wire[type=" + type + ", codec=" + codec + ", shape=" + shape() + ", projection=" + projection + "]";
+            return "Wire[type=" + javaType + ", codec=" + codec + ", shape=" + shape() + ", projection=" + projection
+                    + "]";
         }
 
         public String shape() {

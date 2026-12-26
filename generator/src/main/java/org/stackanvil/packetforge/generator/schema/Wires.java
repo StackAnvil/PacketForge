@@ -13,7 +13,8 @@ public final class Wires {
 
     public static Wire either(Wire left, Wire right) {
         return new Wire(
-                "org.stackanvil.packetforge.commons.Either<" + boxed(left.type()) + ", " + boxed(right.type()) + ">",
+                "org.stackanvil.packetforge.commons.Either<" + left.javaType().boxed() + ", "
+                        + right.javaType().boxed() + ">",
                 CodecAst.factory("either", left.codec(), right.codec()),
                 new WireShape.Container("either", List.of(left.kind(), right.kind())));
     }
@@ -27,27 +28,14 @@ public final class Wires {
 
     public static Wire container(String kind, Wire inner, String max) {
         String type = switch (kind) {
-            case "optional" -> "java.util.Optional<" + boxed(inner.type()) + ">";
-            case "list" -> "java.util.List<" + boxed(inner.type()) + ">";
-            case "set" -> "java.util.Set<" + boxed(inner.type()) + ">";
-            case "nullable" -> boxed(inner.type());
+            case "optional" -> "java.util.Optional<" + inner.javaType().boxed() + ">";
+            case "list" -> "java.util.List<" + inner.javaType().boxed() + ">";
+            case "set" -> "java.util.Set<" + inner.javaType().boxed() + ">";
+            case "nullable" -> inner.javaType().boxed();
             default -> throw new Unsupported("Unknown container: " + kind);
         };
         var codec = CodecAst.container(kind, inner.codec(), max);
         return new Wire(type, codec, new WireShape.Container(kind, List.of(inner.kind())));
-    }
-
-    public static String boxed(String type) {
-        return switch (type) {
-            case "boolean" -> "Boolean";
-            case "byte" -> "Byte";
-            case "short" -> "Short";
-            case "int" -> "Integer";
-            case "long" -> "Long";
-            case "float" -> "Float";
-            case "double" -> "Double";
-            default -> type;
-        };
     }
 
     public static Wire ordinal(Model model) {

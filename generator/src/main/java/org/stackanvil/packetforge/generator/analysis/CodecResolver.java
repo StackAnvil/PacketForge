@@ -3,7 +3,6 @@ package org.stackanvil.packetforge.generator.analysis;
 import static org.stackanvil.packetforge.generator.analysis.Analyzer.declaredType;
 import static org.stackanvil.packetforge.generator.analysis.Analyzer.shortText;
 import static org.stackanvil.packetforge.generator.analysis.BufferOperations.scalar;
-import static org.stackanvil.packetforge.generator.schema.Wires.boxed;
 import static org.stackanvil.packetforge.generator.schema.Wires.modelWire;
 import static org.stackanvil.packetforge.generator.source.SourceIndex.Unsupported;
 
@@ -12,6 +11,7 @@ import com.github.javaparser.ast.body.*;
 import com.github.javaparser.ast.expr.*;
 import com.github.javaparser.ast.stmt.*;
 import java.util.*;
+import org.stackanvil.packetforge.generator.minecraft.MinecraftNames;
 import org.stackanvil.packetforge.generator.minecraft.TextWire;
 import org.stackanvil.packetforge.generator.schema.CodecAst;
 import org.stackanvil.packetforge.generator.schema.Schema.*;
@@ -183,7 +183,8 @@ final class CodecResolver {
             verifyBounds(index.source(index.resolve(owner, source)).method(method, 1));
             Wire inner = codec(call.getArgument(0), source);
             return new Wire(
-                    "org.stackanvil.packetforge.commons.NumericBounds<" + boxed(inner.type()) + ">",
+                    "org.stackanvil.packetforge.commons.NumericBounds<"
+                            + inner.javaType().boxed() + ">",
                     JavaAst.staticCall("NumericBounds", "codec", inner.codec()),
                     "bounds<" + inner.shape() + ">");
         }
@@ -244,7 +245,7 @@ final class CodecResolver {
                 || lambda.getParameters().size() != 1
                 || !(lambda.getBody() instanceof ExpressionStmt statement))
             throw new Unsupported("Expected a recursive codec lambda");
-        String generated = index.generated(source.name());
+        String generated = MinecraftNames.generated(source);
         Wire reference = new Wire(
                 generated,
                 CodecAst.lazy(CodecAst.model(generated)),
@@ -311,7 +312,7 @@ final class CodecResolver {
                 var target = index.source(targetName);
                 String field = analyzer.constructors.getterField(call.getArgument(1), target);
                 String targetKey = analyzer.codecVariants.getOrDefault(targetName, targetName);
-                String targetGenerated = index.generated(targetName)
+                String targetGenerated = MinecraftNames.generated(index.source(targetName))
                         + (targetKey.equals(targetName) ? "" : "_" + targetKey.substring(targetName.length() + 1));
                 Model projected = new Model(
                         targetKey,

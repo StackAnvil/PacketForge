@@ -48,20 +48,14 @@ public final class Analyzer {
     final Map<String, List<RegistryGap>> registryGaps = new TreeMap<>();
     final Map<String, String> codecVariants = new HashMap<>();
     final Set<String> active = new HashSet<>();
-    final Map<String, List<Statement>> validations = new HashMap<>();
 
     Analyzer(Path sources) {
         root = sources;
         CodecRules.initializeCounts(ruleCounts);
+        for (var rule : ModelExtractor.Rule.values()) ruleCounts.put(rule.counter(), 0);
         for (String rule : List.of(
-                "commands.legacy",
-                "commands.registry",
-                "layout.program",
-                "layout.projection",
-                "layout.declarative",
-                "layout.specialized",
-                "layout.enum",
-                "layout.composite")) ruleCounts.put(rule, 0);
+                "commands.legacy", "commands.registry", "special.command", "special.actions", "special.loginQuery"))
+            ruleCounts.put(rule, 0);
         index = new SourceIndex(sources);
         buffers = new BufferOperations(this);
         constructors = new ConstructorAnalyzer(this);

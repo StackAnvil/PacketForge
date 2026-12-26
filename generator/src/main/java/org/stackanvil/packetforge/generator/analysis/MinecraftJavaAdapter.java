@@ -16,11 +16,13 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import org.stackanvil.packetforge.generator.minecraft.MinecraftNames;
 import org.stackanvil.packetforge.generator.schema.Schema.*;
 import org.stackanvil.packetforge.generator.schema.WireShape;
 import org.stackanvil.packetforge.generator.source.AstPattern;
 import org.stackanvil.packetforge.generator.source.JavaAst;
 import org.stackanvil.packetforge.generator.source.SourceIndex;
+import org.stackanvil.packetforge.generator.source.TypeRef;
 
 /** Rewrites imperative Java buffer operations into standalone wire codec calls. */
 final class MinecraftJavaAdapter extends ModifierVisitor<Void> {
@@ -50,7 +52,7 @@ final class MinecraftJavaAdapter extends ModifierVisitor<Void> {
         if (scope.equals(buffer)) return bufferCall(call, original, method);
         Expression rewritten = wireOperation(call, original, scope, method);
         if (rewritten == null) rewritten = dataStructureCall(call, original, scope, method);
-        if (rewritten == null) rewritten = accessorCall(call, original, scope, method);
+        if (rewritten == null) rewritten = accessorCall(call, method);
         if (rewritten == null) rewritten = helperCall(call, original, scope, method);
         return rewritten;
     }
@@ -115,9 +117,8 @@ final class MinecraftJavaAdapter extends ModifierVisitor<Void> {
         new MovementDeltaAnalyzer(analyzer).value();
         if (!method.equals(encode ? "write" : "read"))
             throw new Unsupported("Movement-delta helper used in the wrong direction");
-        context.bindings.operations.add("MOVEMENT_DELTA");
         Expression argument = (Expression) original.getArgument(1).accept(this, null);
-        return JavaAst.staticCall("MovementCodecs", method, JavaAst.name(buffer), argument);
+        return context.bindings.movement(buffer, encode, argument);
     }
 
     private Expression blockState(MethodCallExpr original, String scope, String method) {
@@ -271,80 +272,39 @@ final class MinecraftJavaAdapter extends ModifierVisitor<Void> {
         return call;
     }
 
-    private Expression accessorCall(MethodCallExpr call, MethodCallExpr original, String scope, String method) {
-        String scopeType = types.expressionType(original.getScope().orElse(new NameExpr("$unknown")));
-        if (scopeType == null
-                && original.getScope().orElse(null) instanceof FieldAccessExpr access
-                && access.getScope() instanceof ThisExpr)
-            scopeType = context.originalTypes.get(access.getNameAsString());
-        Expression value = valueAccessor(call, original, scopeType, method);
-        if (value != null) return value;
-        value = pairAccessor(call, original, scopeType, method);
-        if (value != null) return value;
-        value = collectionAccessor(call, original, scopeType, method);
-        if (value != null) return value;
-        value = coordinateAccessor(call, original, scopeType, method);
-        if (value != null) return value;
-        return vectorAccessor(call, original, scopeType, method);
-    }
+    private static final Set<String> COLLECTION_METHODS = Set.of(
+            "isPresent", "isEmpty", "get", "orElse", "orElseThrow", "size", "add", "put", "contains", "iterator");
 
-    private Expression valueAccessor(MethodCallExpr call, MethodCallExpr original, String scopeType, String method) {
-        if (!method.equals("stepCount")
-                || scopeType == null
-                || !scopeType.equals("VecDelta")
-                || !original.getArguments().isEmpty()) return null;
-        call.setScope((Expression) original.getScope().orElseThrow().accept(this, null));
-        return call;
-    }
-
-    private Expression pairAccessor(MethodCallExpr call, MethodCallExpr original, String scopeType, String method) {
-        if (scopeType == null
-                || !scopeType.startsWith("Pair<")
-                || !Set.of("getFirst", "getSecond").contains(method)
-                || !original.getArguments().isEmpty()) return null;
-        call.setScope((Expression) call.getScope().orElseThrow().accept(this, null));
-        call.setName(method.equals("getFirst") ? "first" : "second");
-        return call;
-    }
-
-    private Expression collectionAccessor(
-            MethodCallExpr call, MethodCallExpr original, String scopeType, String method) {
-        if (scopeType == null
-                || !Set.of(
-                                "isPresent",
-                                "isEmpty",
-                                "get",
-                                "orElse",
-                                "orElseThrow",
-                                "size",
-                                "add",
-                                "put",
-                                "contains",
-                                "iterator")
-                        .contains(method)
-                || !scopeType.matches("(?:Optional|List|Set|Map|ArrayList|HashSet|Collection)<.*")) return null;
-        call.setScope((Expression) call.getScope().orElseThrow().accept(this, null));
+    private Expression accessorCall(MethodCallExpr call, String method) {
+        if (call.getScope().isEmpty()) return null;
+        var receiver = call.getScope().get();
+        String type = types.expressionType(receiver);
+        if (type == null) return null;
+        boolean noArgs = call.getArguments().isEmpty();
+        var parsed = new TypeRef(type).ast();
+        if (!parsed.isClassOrInterfaceType()) return null;
+        var owner = parsed.asClassOrInterfaceType();
+        boolean generic = owner.getTypeArguments().isPresent();
+        var target = switch (owner.getNameWithScope()) {
+            case "VecDelta" -> noArgs && method.equals("stepCount") ? method : null;
+            case "Vec3", "ChunkPos" -> noArgs && Set.of("x", "y", "z").contains(method) ? method : null;
+            case "BlockPos", "Vec3i" ->
+                noArgs && Set.of("getX", "getY", "getZ").contains(method)
+                        ? method.substring(3).toLowerCase(Locale.ROOT)
+                        : null;
+            case "Pair" ->
+                noArgs && generic
+                        ? Map.of("getFirst", "first", "getSecond", "second").get(method)
+                        : null;
+            case "Optional", "List", "Set", "Map", "ArrayList", "HashSet", "Collection" ->
+                generic && COLLECTION_METHODS.contains(method) ? method : null;
+            default -> null;
+        };
+        if (target == null) return null;
+        call.setName(target);
+        call.setScope((Expression) receiver.accept(this, null));
         for (int i = 0; i < call.getArguments().size(); i++)
             call.setArgument(i, (Expression) call.getArgument(i).accept(this, null));
-        return call;
-    }
-
-    private Expression coordinateAccessor(
-            MethodCallExpr call, MethodCallExpr original, String scopeType, String method) {
-        if (!Set.of("getX", "getY", "getZ").contains(method)
-                || !original.getArguments().isEmpty()
-                || !Set.of("BlockPos", "Vec3i").contains(scopeType == null ? "" : scopeType)) return null;
-        call.setScope((Expression) call.getScope().orElseThrow().accept(this, null));
-        call.setName(method.substring(3).toLowerCase(Locale.ROOT));
-        return call;
-    }
-
-    private Expression vectorAccessor(MethodCallExpr call, MethodCallExpr original, String scopeType, String method) {
-        if (!Set.of("x", "y", "z").contains(method)
-                || !original.getArguments().isEmpty()
-                || scopeType == null
-                || !Set.of("Vec3", "ChunkPos").contains(scopeType)) return null;
-        call.setScope((Expression) call.getScope().orElseThrow().accept(this, null));
         return call;
     }
 
@@ -392,11 +352,11 @@ final class MinecraftJavaAdapter extends ModifierVisitor<Void> {
     }
 
     private Expression decode(Wire wire) {
-        return JavaAst.call(context.bindings.bind(wire), "decode", JavaAst.name(buffer));
+        return context.bindings.read(wire, buffer);
     }
 
     private Expression encode(Wire wire, Expression value) {
-        return JavaAst.call(context.bindings.bind(wire), "encode", JavaAst.name(buffer), value);
+        return context.bindings.write(wire, buffer, value);
     }
 
     @Override
@@ -428,7 +388,8 @@ final class MinecraftJavaAdapter extends ModifierVisitor<Void> {
             if (target.declaration() instanceof EnumDeclaration enumeration
                     && enumeration.getEntries().stream()
                             .anyMatch(c -> c.getNameAsString().equals(original.getNameAsString())))
-                return JavaAst.qualified(analyzer.index.generated(owner) + "." + original.getNameAsString());
+                return JavaAst.qualified(
+                        MinecraftNames.generated(analyzer.index.source(owner)) + "." + original.getNameAsString());
         } catch (Unsupported ignoredResolution) {
         }
         try {

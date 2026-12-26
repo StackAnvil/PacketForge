@@ -18,8 +18,9 @@ record CodecMethods(BlockStmt read, BlockStmt write, String input, String output
 
     /** Resolve a packet's own instance writer and its constructor or static reader. */
     static CodecMethods member(Expression codec, SourceIndex.Source source, SourceIndex index) {
-        if (!(codec instanceof MethodCallExpr call) || !call.getNameAsString().equals("codec") || !accepts(call))
-            throw new Unsupported("Expected packet codec references");
+        if (!(codec instanceof MethodCallExpr call)
+                || !Set.of("codec", "ofMember").contains(call.getNameAsString())
+                || !accepts(call)) throw new Unsupported("Expected packet codec references");
         for (var argument : call.getArguments())
             if (!index.resolve(argument.asMethodReferenceExpr().getScope().toString(), source)
                     .equals(source.name())) throw new Unsupported("Packet codec refers to a different owner");

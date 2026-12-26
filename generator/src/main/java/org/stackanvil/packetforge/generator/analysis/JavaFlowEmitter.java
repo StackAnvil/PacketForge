@@ -1,6 +1,6 @@
 package org.stackanvil.packetforge.generator.analysis;
 
-import com.github.javaparser.ast.Node;
+import com.github.javaparser.ast.DataKey;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.expr.*;
 import com.github.javaparser.ast.stmt.*;
@@ -33,31 +33,40 @@ final class JavaFlowEmitter {
 
     final Set<String> operations = new TreeSet<>();
     final Map<String, List<String>> components = new HashMap<>();
-    private final Map<String, Wire> codecs = new LinkedHashMap<>();
+    /** One transfer supplies both the verifier's port and the runtime call.
+     * JavaParser preserves node data on clones, independent of receiver spelling. */
+    record Transfer(CodecFlow.Port port, boolean writing, boolean movement) {
+        private static final DataKey<Transfer> KEY = new DataKey<>() {};
 
-    NameExpr bind(Wire wire) {
-        String name = "$packetforge_codec_" + codecs.size();
-        codecs.put(name, wire);
-        operations.add(ImperativeContext.physical(wire.shape()));
-        return JavaAst.name(name);
-    }
-
-    String shape(MethodCallExpr call) {
-        if (call.getScope().orElse(null) instanceof NameExpr name
-                && codecs.get(name.getNameAsString()) instanceof Wire wire)
-            return ImperativeContext.physical(wire.shape());
-        throw new SourceIndex.Unsupported("Unbound codec: " + call);
-    }
-
-    // Resolve only call receivers. A parameter or literal with the same spelling is not a port.
-    <T extends Node> T render(T node) {
-        for (var call : node.findAll(MethodCallExpr.class)) {
-            if (call.getScope().orElse(null) instanceof NameExpr receiver) {
-                Wire wire = codecs.get(receiver.getNameAsString());
-                if (wire != null) call.setScope(wire.codec());
-            }
+        static Optional<Transfer> of(MethodCallExpr call) {
+            return call.findData(KEY);
         }
-        return node;
+
+        MethodCallExpr emit(Expression codec, String buffer, Expression value) {
+            String method = movement ? (writing ? "write" : "read") : (writing ? "encode" : "decode");
+            var call = JavaAst.call(codec, method, JavaAst.name(buffer));
+            if (value != null) call.addArgument(value.clone());
+            call.setData(KEY, this);
+            return call;
+        }
+    }
+
+    private Transfer transfer(String shape, boolean writing, boolean movement) {
+        var port = new CodecFlow.Port(ImperativeContext.physical(shape));
+        operations.add(port.shape());
+        return new Transfer(port, writing, movement);
+    }
+
+    MethodCallExpr read(Wire wire, String buffer) {
+        return transfer(wire.shape(), false, false).emit(wire.codec(), buffer, null);
+    }
+
+    MethodCallExpr write(Wire wire, String buffer, Expression value) {
+        return transfer(wire.shape(), true, false).emit(wire.codec(), buffer, value);
+    }
+
+    MethodCallExpr movement(String buffer, boolean writing, Expression argument) {
+        return transfer("MOVEMENT_DELTA", writing, true).emit(JavaAst.name("MovementCodecs"), buffer, argument);
     }
 
     Bodies emit(CodecFlow flow, BlockStmt reader, BlockStmt writer, Collection<MethodDeclaration> helpers) {
@@ -66,9 +75,6 @@ final class JavaFlowEmitter {
         } catch (SymbolicExecution.Mismatch failure) {
             throw new SourceIndex.InvalidLayout(failure);
         }
-        return new Bodies(
-                render(reader),
-                render(writer),
-                helpers.stream().map(h -> render(h.clone())).toList());
+        return new Bodies(reader, writer, List.copyOf(helpers));
     }
 }

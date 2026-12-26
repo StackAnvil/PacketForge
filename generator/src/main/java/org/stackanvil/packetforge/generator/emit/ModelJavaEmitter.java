@@ -17,7 +17,6 @@ import com.github.javaparser.ast.type.VoidType;
 import java.io.IOException;
 import org.stackanvil.packetforge.generator.schema.CodecAst;
 import org.stackanvil.packetforge.generator.schema.Schema.Model;
-import org.stackanvil.packetforge.generator.schema.Wires;
 import org.stackanvil.packetforge.generator.source.JavaAst;
 import org.stackanvil.packetforge.generator.source.SourceIndex;
 
@@ -90,10 +89,10 @@ final class ModelJavaEmitter {
                 throw new SourceIndex.Unsupported(
                         "Missing field codec for " + model.generatedName() + "." + field.name());
             declaration.addFieldWithInitializer(
-                    Emitter.codecType(Wires.boxed(field.read().type())), "READ_" + i, reader, PRIVATE, STATIC, FINAL);
+                    Emitter.codecType(field.read().javaType().boxed()), "READ_" + i, reader, PRIVATE, STATIC, FINAL);
             if (writer.equals(reader)) writer = JavaAst.name("READ_" + i);
             declaration.addFieldWithInitializer(
-                    Emitter.codecType(Wires.boxed(field.write().type())), "WRITE_" + i, writer, PRIVATE, STATIC, FINAL);
+                    Emitter.codecType(field.write().javaType().boxed()), "WRITE_" + i, writer, PRIVATE, STATIC, FINAL);
         }
     }
 

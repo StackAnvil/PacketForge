@@ -2,13 +2,12 @@ package org.stackanvil.packetforge.generator.analysis;
 
 import static org.stackanvil.packetforge.generator.source.SourceIndex.Unsupported;
 
-import com.github.javaparser.StaticJavaParser;
-import com.github.javaparser.ast.NodeList;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.expr.*;
 import com.github.javaparser.ast.stmt.*;
 import java.util.*;
 import org.stackanvil.packetforge.generator.flow.SymbolicExecution;
+import org.stackanvil.packetforge.generator.minecraft.MinecraftNames;
 import org.stackanvil.packetforge.generator.schema.Schema.*;
 import org.stackanvil.packetforge.generator.source.AstPattern;
 import org.stackanvil.packetforge.generator.source.JavaAst;
@@ -16,7 +15,6 @@ import org.stackanvil.packetforge.generator.source.SourceIndex;
 
 /** Orchestrates imperative serialization lowering using shared types, projections and rewrites. */
 final class ProgramLowerer {
-    record Lowered(List<Field> fields, Program program) {}
 
     private record Normalized(BlockStmt decode, boolean constructorMode) {}
 
@@ -26,7 +24,7 @@ final class ProgramLowerer {
     private final Analyzer analyzer;
 
     ProgramLowerer(Analyzer analyzer, SourceIndex.Source source) {
-        this(analyzer, source, analyzer.index.generated(source.name()));
+        this(analyzer, source, MinecraftNames.generated(source));
     }
 
     ProgramLowerer(Analyzer analyzer, SourceIndex.Source source, String generatedName) {
@@ -36,18 +34,13 @@ final class ProgramLowerer {
         this.types = new ImperativeTypes(context);
     }
 
-    Lowered lower(Expression codec) {
+    ModelLayout lower(Expression codec) {
         var methods = CodecMethods.resolve(codec, source);
         context.valueName = methods.value();
-        return lowerBodies(
-                methods.read().clone(),
-                methods.write().clone(),
-                methods.input(),
-                methods.output(),
-                methods.constructor());
+        return lowerBodies(methods.read(), methods.write(), methods.input(), methods.output(), methods.constructor());
     }
 
-    Lowered lowerSerializer(MethodDeclaration reader, MethodDeclaration writer) {
+    ModelLayout lowerSerializer(MethodDeclaration reader, MethodDeclaration writer) {
         context.valueName = writer.getParameter(0).getNameAsString();
         return lowerBodies(
                 reader.getBody().orElseThrow(() -> new Unsupported("Missing serializer reader body")),
@@ -57,7 +50,7 @@ final class ProgramLowerer {
                 false);
     }
 
-    Lowered lowerBodies(BlockStmt decode, BlockStmt encode, String input, String output, boolean constructorMode) {
+    ModelLayout lowerBodies(BlockStmt decode, BlockStmt encode, String input, String output, boolean constructorMode) {
         decode = decode.clone();
         encode = encode.clone();
         var normalized = normalizeConstructor(decode, constructorMode);
@@ -78,7 +71,7 @@ final class ProgramLowerer {
                             List.copyOf(context.fields.keySet()), context.helperCode.values(), context.bindings)
                     .lower(decode, encode);
             var layout = layout();
-            return new Lowered(layout, program(layout, bodies, constructorMode));
+            return ModelLayout.program(layout, program(layout, bodies, constructorMode));
         } catch (SymbolicExecution.OutsideSubset problem) {
             throw new Unsupported("Cannot verify serialization flow for " + context.source.name());
         }
@@ -91,15 +84,14 @@ final class ProgramLowerer {
                 || !(decode.getStatement(0) instanceof ExplicitConstructorInvocationStmt invocation)
                 || !invocation.isThis())
             throw new Unsupported("Imperative constructor delegates with extra statements");
-        var block = new BlockStmt()
-                .addStatement(new ReturnStmt(new ObjectCreationExpr(
-                        null,
-                        StaticJavaParser.parseClassOrInterfaceType(source.name()),
-                        new NodeList<>(invocation.getArguments().stream()
-                                .map(Expression::clone)
-                                .toList()))));
+        var created = JavaAst.object(source.name(), invocation.getArguments().toArray(Expression[]::new));
+        var block = JavaAst.block(JavaAst.returnValue(created));
         return new Normalized(block, false);
     }
+
+    private static final AstPattern ELEMENT_READ = AstPattern.statement("$Type $element = $input.$read();");
+    private static final Set<String> ELEMENT_READS =
+            Set.of("readVarLong", "readVarInt", "readByte", "readShort", "readInt", "readLong");
 
     private void detectBoundedArrays(BlockStmt decode, String input) {
         for (var loop : decode.findAll(ForStmt.class)) {
@@ -111,14 +103,10 @@ final class ProgramLowerer {
                     || body.findFirst(BreakStmt.class).isPresent()
                     || body.findFirst(ContinueStmt.class).isPresent()
                     || body.findFirst(ReturnStmt.class).isPresent()) continue;
-            if (!(body.getStatement(0) instanceof ExpressionStmt expression)
-                    || !(expression.getExpression() instanceof VariableDeclarationExpr values)
-                    || values.getVariables().size() != 1
-                    || !(values.getVariable(0).getInitializer().orElse(null) instanceof MethodCallExpr read)
-                    || !read.getScope().map(Object::toString).orElse("").equals(input)
-                    || !Set.of("readVarLong", "readVarInt", "readByte", "readShort", "readInt", "readLong")
-                            .contains(read.getNameAsString())) continue;
-            context.boundedArrayCounts.add(count.getNameAsString());
+            var element = ELEMENT_READ.match(
+                    body.getStatement(0), AstPattern.bindings().withName("input", input));
+            if (element.isPresent() && ELEMENT_READS.contains(element.get().name("read")))
+                context.boundedArrayCounts.add(count.getNameAsString());
         }
     }
 

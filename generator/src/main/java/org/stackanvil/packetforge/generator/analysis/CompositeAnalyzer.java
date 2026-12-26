@@ -9,6 +9,7 @@ import com.github.javaparser.ast.expr.*;
 import com.github.javaparser.ast.stmt.*;
 import java.util.*;
 import java.util.function.Function;
+import org.stackanvil.packetforge.generator.minecraft.MinecraftNames;
 import org.stackanvil.packetforge.generator.schema.Schema.*;
 import org.stackanvil.packetforge.generator.source.AstPattern;
 import org.stackanvil.packetforge.generator.source.SourceIndex;
@@ -102,7 +103,7 @@ final class CompositeAnalyzer {
         }
         String generated;
         try {
-            generated = index.generated(owner);
+            generated = MinecraftNames.generated(index.source(owner));
         } catch (Unsupported missingExternal) {
             generated = "org.stackanvil.packetforge.protocol.type.external." + owner;
         }

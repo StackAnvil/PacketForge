@@ -13,9 +13,7 @@ import org.stackanvil.packetforge.generator.source.SourceIndex;
 /** Recovers codecs that delegate decoding and encoding to different wire schemas. */
 record DelegatingCodecAnalyzer(Analyzer analyzer) {
 
-    record Lowered(List<Field> fields, String decodeFailure) {}
-
-    Lowered lower(ObjectCreationExpr codec, SourceIndex.Source source) {
+    ModelLayout lower(ObjectCreationExpr codec, SourceIndex.Source source) {
         var members = codec.getAnonymousClassBody().orElseThrow();
         var methods = CodecMethods.of(codec);
         String decodeFailure = "";
@@ -71,6 +69,6 @@ record DelegatingCodecAnalyzer(Analyzer analyzer) {
                 throw new Unsupported("Forwarding codec fields have different types");
             fields.add(new Field(a.name(), a.originalType(), a.read(), b.write()));
         }
-        return new Lowered(List.copyOf(fields), decodeFailure);
+        return new ModelLayout(fields, null, List.of(), decodeFailure);
     }
 }
