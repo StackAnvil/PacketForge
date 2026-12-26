@@ -55,14 +55,14 @@ class ActionSetAnalyzerTest {
         }
         """;
 
-    private ProgramLowerer.Lowered analyze(String body) throws Exception {
+    private ModelLayout analyze(String body) throws Exception {
         Path file = temporary.resolve("net/minecraft/fixture/Batch.java");
         Files.createDirectories(file.getParent());
         Files.writeString(file, body);
         var analyzer = new Analyzer(temporary);
         var source = analyzer.index.source("net.minecraft.fixture.Batch");
-        return new ActionSetAnalyzer(analyzer)
-                .lower(
+        return new ModelExtractor(analyzer)
+                .extract(
                         StaticJavaParser.parseExpression("Packet.codec(Batch::write, Batch::new)"),
                         source,
                         analyzer.index.generated(source.name()));

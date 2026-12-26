@@ -1,5 +1,6 @@
 package org.stackanvil.packetforge.generator;
 
+import static org.stackanvil.packetforge.generator.BufferOperations.scalar;
 import static org.stackanvil.packetforge.generator.SourceIndex.Unsupported;
 
 import com.github.javaparser.StaticJavaParser;
@@ -8,7 +9,6 @@ import com.github.javaparser.ast.body.*;
 import com.github.javaparser.ast.expr.*;
 import com.github.javaparser.ast.stmt.*;
 import java.io.IOException;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
 
@@ -209,25 +209,6 @@ final class Analyzer {
 
     private record Decoded(String name, Expression value) {}
 
-    private static final Map<String, String> SCALARS = Map.ofEntries(
-            Map.entry("Boolean", "BOOL:boolean"),
-            Map.entry("Byte", "BYTE:byte"),
-            Map.entry("UnsignedByte", "UNSIGNED_BYTE:int"),
-            Map.entry("Short", "SHORT:short"),
-            Map.entry("UnsignedShort", "UNSIGNED_SHORT:int"),
-            Map.entry("Int", "INT:int"),
-            Map.entry("Long", "LONG:long"),
-            Map.entry("Float", "FLOAT:float"),
-            Map.entry("Double", "DOUBLE:double"),
-            Map.entry("VarInt", "VAR_INT:int"),
-            Map.entry("ContainerId", "VAR_INT:int"),
-            Map.entry("VarLong", "VAR_LONG:long"),
-            Map.entry("LongArray", "LONG_ARRAY:long[]"),
-            Map.entry("VarIntArray", "VAR_INT_ARRAY:int[]"),
-            Map.entry("ChunkPos", "CHUNK_POSITION:org.stackanvil.packetforge.commons.ChunkPosition"),
-            Map.entry("UUID", "UUID_CODEC:java.util.UUID"),
-            Map.entry("Identifier", "IDENTIFIER:net.kyori.adventure.key.Key"),
-            Map.entry("BlockPos", "BLOCK_POSITION:org.stackanvil.packetforge.commons.BlockPosition"));
     final SourceIndex index;
     private final Path root;
     final Map<String, Model> models = new TreeMap<>();
@@ -250,161 +231,11 @@ final class Analyzer {
     Analyzer(Path sources) {
         root = sources;
         index = new SourceIndex(sources);
+        buffers = new BufferOperations(this);
     }
 
     List<Registration> analyze() throws IOException {
-        List<Registration> registrations = new ArrayList<>();
-        try (var files = Files.walk(root.resolve("net/minecraft/network/protocol"))) {
-            for (Path file : files.filter(f -> f.getFileName().toString().endsWith("Protocols.java"))
-                    .sorted()
-                    .toList()) {
-                String fqn = root.relativize(file)
-                        .toString()
-                        .replace(java.io.File.separatorChar, '.')
-                        .replaceAll("\\.java$", "");
-                var source = index.source(fqn);
-                for (FieldDeclaration field : source.declaration().getFields())
-                    for (VariableDeclarator variable : field.getVariables()) {
-                        if (variable.getInitializer().isEmpty()
-                                || !(variable.getInitializer().get() instanceof MethodCallExpr call)) continue;
-                        String method = call.getNameAsString();
-                        if (!Set.of(
-                                        "serverboundProtocol",
-                                        "clientboundProtocol",
-                                        "contextServerboundProtocol",
-                                        "contextClientboundProtocol")
-                                .contains(method)) continue;
-                        if (call.getArguments().size() != 2 || !(call.getArgument(0) instanceof FieldAccessExpr state))
-                            throw new Unsupported("Unknown protocol builder: " + call);
-                        String flow =
-                                method.toLowerCase(Locale.ROOT).contains("serverbound") ? "SERVERBOUND" : "CLIENTBOUND";
-                        LambdaExpr lambda = call.getArgument(1).asLambdaExpr();
-                        String builder = lambda.getParameter(0).getNameAsString();
-                        if (!(lambda.getBody() instanceof ExpressionStmt expression))
-                            throw new Unsupported("Protocol builder is not a fluent expression");
-                        List<MethodCallExpr> chain = new ArrayList<>();
-                        collectChain(expression.getExpression(), builder, chain);
-                        int id = 0;
-                        for (MethodCallExpr registration : chain) {
-                            if (registration.getNameAsString().equals("withBundlePacket")) {
-                                var delimiter = registration.getArgument(2).asObjectCreationExpr();
-                                String name = index.resolve(delimiter.getType().asString(), source);
-                                var delimiterSource = index.source(name);
-                                String packetName = packetName(delimiterSource);
-                                Model model = new Model(name, index.generated(name), List.of(), List.of(), true);
-                                models.put(name, model);
-                                registrations.add(new Registration(
-                                        state.getNameAsString(),
-                                        flow,
-                                        id++,
-                                        packetName,
-                                        name,
-                                        "bundle delimiter",
-                                        fqn,
-                                        registration.getBegin().orElseThrow().line,
-                                        true,
-                                        "",
-                                        model.generatedName()));
-                                continue;
-                            }
-                            if (!registration.getNameAsString().equals("addPacket"))
-                                throw new Unsupported(
-                                        "Unknown registration operation: " + registration.getNameAsString());
-                            if (registration.getArguments().size() < 2
-                                    || registration.getArguments().size() > 3)
-                                throw new Unsupported("Unknown packet registration arity");
-                            String key = registration.getArgument(0).toString();
-                            Expression codec = registration.getArgument(1);
-                            if (!(codec instanceof FieldAccessExpr access))
-                                throw new Unsupported("Registration codec is not a field: " + codec);
-                            String className = index.resolve(access.getScope().toString(), source);
-                            String packetName = packetName(key, source);
-                            String reason = "";
-                            Model model = null;
-                            ContextRule contextRule = null;
-                            try {
-                                model = model(className, access.getNameAsString());
-                                if (!model.packet())
-                                    throw new Unsupported("Registered type does not directly implement Packet");
-                                if (registration.getArguments().size() == 3)
-                                    contextRule = new ContextModifierAnalyzer(this)
-                                            .lower(registration.getArgument(2), source, model);
-                            } catch (Unsupported e) {
-                                reason = e.getMessage();
-                            }
-                            registrations.add(new Registration(
-                                    state.getNameAsString(),
-                                    flow,
-                                    id++,
-                                    packetName,
-                                    className,
-                                    codec.toString(),
-                                    fqn,
-                                    registration.getBegin().orElseThrow().line,
-                                    reason.isEmpty(),
-                                    reason,
-                                    reason.isEmpty() ? model.generatedName() : "",
-                                    reason.isEmpty() ? contextRule : null));
-                        }
-                    }
-            }
-        }
-        if (registrations.isEmpty()) throw new Unsupported("No protocol registrations found");
-        Set<String> keys = new HashSet<>();
-        for (var registration : registrations)
-            if (!keys.add(registration.state() + ":" + registration.flow() + ":" + registration.id()))
-                throw new Unsupported("Duplicate protocol registration");
-        var schemaGraph = new SchemaGraph(models, List.copyOf(dispatches.values()));
-        List<Registration> checked = new ArrayList<>();
-        for (var entry : registrations) {
-            String missing = entry.supported() ? schemaGraph.missing(entry) : "";
-            checked.add(
-                    missing.isEmpty()
-                            ? entry
-                            : new Registration(
-                                    entry.state(),
-                                    entry.flow(),
-                                    entry.id(),
-                                    entry.name(),
-                                    entry.originalClass(),
-                                    entry.codecExpression(),
-                                    entry.source(),
-                                    entry.line(),
-                                    false,
-                                    missing,
-                                    ""));
-        }
-        return List.copyOf(checked);
-    }
-
-    private void collectChain(Expression expression, String builder, List<MethodCallExpr> chain) {
-        if (expression instanceof NameExpr name && name.getNameAsString().equals(builder)) return;
-        if (!(expression instanceof MethodCallExpr call) || call.getScope().isEmpty())
-            throw new Unsupported("Unknown builder expression: " + expression);
-        collectChain(call.getScope().get(), builder, chain);
-        chain.add(call);
-    }
-
-    private String packetName(SourceIndex.Source source) {
-        var method = source.declaration().getMethodsByName("type").getFirst();
-        var value = method.getBody()
-                .orElseThrow()
-                .getStatement(0)
-                .asReturnStmt()
-                .getExpression()
-                .orElseThrow();
-        return packetName(value.toString(), source);
-    }
-
-    private String packetName(String key, SourceIndex.Source context) {
-        int dot = key.lastIndexOf('.');
-        var source = index.source(index.resolve(key.substring(0, dot), context));
-        Expression initializer = source.initializer(key.substring(dot + 1));
-        if (!(initializer instanceof MethodCallExpr call)
-                || call.getArguments().size() != 1
-                || !(call.getArgument(0) instanceof StringLiteralExpr id))
-            throw new Unsupported("Unknown packet type declaration: " + key);
-        return "minecraft:" + id.asString();
+        return new ProtocolRegistrations(this).collect(root);
     }
 
     private boolean isPacket(SourceIndex.Source source, Set<String> visited) {
@@ -555,7 +386,7 @@ final class Analyzer {
         var constructors = source.declaration().getMembers().stream()
                 .filter(x -> x instanceof ConstructorDeclaration c
                         && c.getParameters().size() == 1
-                        && isBuffer(c.getParameter(0).getTypeAsString()))
+                        && CodecMethods.buffer(c.getParameter(0).getTypeAsString()))
                 .map(x -> (ConstructorDeclaration) x)
                 .toList();
         if (constructors.size() != 1) throw new Unsupported("Expected one buffer constructor");
@@ -602,7 +433,7 @@ final class Analyzer {
         }
         List<MethodDeclaration> writers = source.declaration().getMethodsByName(writer.getIdentifier()).stream()
                 .filter(m -> m.getParameters().size() == 1
-                        && isBuffer(m.getParameter(0).getTypeAsString()))
+                        && CodecMethods.buffer(m.getParameter(0).getTypeAsString()))
                 .toList();
         if (writers.size() != 1) throw new Unsupported("Expected one buffer writer");
         var method = writers.getFirst();
@@ -629,240 +460,14 @@ final class Analyzer {
         return fields;
     }
 
+    private final BufferOperations buffers;
+
     Wire read(Expression expression, String buffer, SourceIndex.Source source) {
-        if (expression instanceof CastExpr cast) {
-            if (cast.getType().isPrimitiveType())
-                throw new Unsupported("Numeric cast changes wire value: " + shortText(expression));
-            return read(cast.getExpression(), buffer, source);
-        }
-        if (expression instanceof ObjectCreationExpr creation
-                && creation.getArguments().size() == 1
-                && creation.getArgument(0).toString().equals(buffer))
-            return modelWire(model(index.resolve(creation.getTypeAsString(), source)));
-        if (expression instanceof MethodCallExpr helper
-                && helper.getScope().isEmpty()
-                && helper.getArguments().size() == 1
-                && helper.getArgument(0).toString().equals(buffer))
-            return new EntityMetadataAnalyzer(this).read(helper, buffer, source);
-        if (!(expression instanceof MethodCallExpr call) || call.getScope().isEmpty())
-            throw new Unsupported("Unsupported read expression: " + shortText(expression));
-        if (call.getNameAsString().equals("byName")
-                && call.getArguments().size() == 2
-                && call.getScope().orElse(null) instanceof FieldAccessExpr field
-                && field.getNameAsString().equals("CODEC")) {
-            var enumeration = index.source(index.resolve(field.getScope().toString(), source));
-            Wire underlying = read(call.getArgument(0), buffer, source);
-            if (!underlying.shape().equals("UTF8") || !(enumeration.declaration() instanceof EnumDeclaration entries))
-                throw new Unsupported("Named enum reader does not use a string codec");
-            var declaration = enumeration.initializer("CODEC");
-            if (!(declaration instanceof MethodCallExpr factory)
-                    || !factory.getScope().map(Object::toString).orElse("").equals("StringRepresentable")
-                    || !factory.getNameAsString().equals("fromEnum")
-                    || factory.getArguments().size() != 1
-                    || !(factory.getArgument(0) instanceof MethodReferenceExpr values)
-                    || !values.getIdentifier().equals("values")
-                    || !index.resolve(values.getScope().toString(), enumeration).equals(enumeration.name()))
-                throw new Unsupported("Enum codec is not StringRepresentable.fromEnum of its own constants");
-            String nameField = getterField(
-                    new MethodReferenceExpr(
-                            new com.github.javaparser.ast.expr.TypeExpr(StaticJavaParser.parseType(enumeration.name())),
-                            null,
-                            "getSerializedName"),
-                    enumeration);
-            var constructors = entries.getMembers().stream()
-                    .filter(m -> m instanceof ConstructorDeclaration)
-                    .map(m -> (ConstructorDeclaration) m)
-                    .toList();
-            List<Expression> names = new ArrayList<>();
-            for (var constant : entries.getEntries()) {
-                Expression name = new EnumCodecAnalyzer(this)
-                        .constructorField(constructors, constant.getArguments(), nameField, new HashSet<>());
-                if (!(name instanceof StringLiteralExpr)) throw new Unsupported("Enum name is not a literal");
-                names.add(name);
-            }
-            if (!(call.getArgument(1) instanceof FieldAccessExpr fallback)
-                    || !index.resolve(fallback.getScope().toString(), source).equals(enumeration.name())
-                    || entries.getEntries().stream()
-                            .noneMatch(e -> e.getNameAsString().equals(fallback.getNameAsString())))
-                throw new Unsupported("Named enum fallback is not a constant of its type");
-            Model model = model(enumeration.name());
-            return new Wire(
-                    model.generatedName(),
-                    CodecAst.factory(
-                            "enumNames",
-                            CodecAst.values(model.generatedName()),
-                            CodecAst.array("String", names),
-                            underlying.codec(),
-                            JavaAst.field(JavaAst.qualified(model.generatedName()), fallback.getNameAsString())),
-                    "enumString:" + enumeration.name());
-        }
-        if (call.getNameAsString().equals("decode")
-                && call.getArguments().size() == 1
-                && call.getArgument(0).toString().equals(buffer))
-            return codec(call.getScope().get(), source);
-        if (!call.getScope().get().toString().equals(buffer)
-                && call.getArguments().size() == 1
-                && call.getArgument(0) instanceof MethodCallExpr nested
-                && nested.getScope().map(Object::toString).orElse("").equals(buffer)) {
-            return new EnumCodecAnalyzer(this).switchCodec(call, read(call.getArgument(0), buffer, source), source);
-        }
-        if (!call.getScope().get().toString().equals(buffer)
-                || !call.getNameAsString().startsWith("read"))
-            throw new Unsupported("Read invokes a helper or transform: " + shortText(call));
-        String operation = call.getNameAsString().substring(4);
-        if (SCALARS.containsKey(operation) && call.getArguments().isEmpty()) return scalar(operation);
-        if (Set.of("RegistryKey", "ResourceKey").contains(operation)
-                && call.getArguments().isEmpty())
-            return new Wire("net.kyori.adventure.key.Key", JavaAst.qualified("WireCodecs.IDENTIFIER"), "IDENTIFIER");
-        if (operation.equals("Nbt") && call.getArguments().isEmpty())
-            return new Wire(
-                    "org.stackanvil.packetforge.commons.NbtTag.Compound",
-                    JavaAst.qualified("NbtCodecs.NULLABLE_COMPOUND"),
-                    "NBT_COMPOUND_NULLABLE");
-        if (operation.equals("Utf") && call.getArguments().size() <= 1)
-            return string(call.getArguments().isEmpty() ? "32767" : integer(call.getArgument(0), source));
-        if (operation.equals("ByteArray") && call.getArguments().size() <= 1)
-            return new Wire(
-                    "byte[]",
-                    CodecAst.factory(
-                            "byteArray",
-                            call.getArguments().isEmpty()
-                                    ? CodecAst.unbounded()
-                                    : CodecAst.number(integer(call.getArgument(0), source))),
-                    "byteArray");
-        if (operation.equals("ById")
-                && call.getArguments().size() == 1
-                && call.getArgument(0) instanceof FieldAccessExpr lookup) {
-            var target = index.source(index.resolve(lookup.getScope().toString(), source));
-            if (!(target.declaration() instanceof EnumDeclaration))
-                throw new Unsupported("ID reader is not a declared enum map");
-            var initializer = target.initializer(lookup.getNameAsString());
-            if (!(initializer instanceof MethodCallExpr factory)
-                    || factory.getArguments().isEmpty()) throw new Unsupported("Unknown enum ID factory");
-            return new EnumCodecAnalyzer(this)
-                    .idMapper(
-                            new MethodCallExpr(new NameExpr("ByteBufCodecs"), "idMapper")
-                                    .addArgument(new NameExpr(lookup.getNameAsString()))
-                                    .addArgument(factory.getArgument(0).clone()),
-                            target);
-        }
-        if (operation.equals("Enum")
-                && call.getArguments().size() == 1
-                && call.getArgument(0) instanceof ClassExpr type) {
-            Model enumeration = model(index.resolve(type.getTypeAsString(), source));
-            if (enumeration.constants().isEmpty()) throw new Unsupported("readEnum target is not an enum");
-            return new Wire(
-                    enumeration.generatedName(),
-                    JavaAst.staticCall("WireCodecs", "enumOrdinal", CodecAst.values(enumeration.generatedName())),
-                    "enum:" + enumeration.originalName());
-        }
-        if (operation.equals("Either") && call.getArguments().size() == 2)
-            return either(readerFunction(call.getArgument(0), source), readerFunction(call.getArgument(1), source));
-        if (Set.of("Nullable", "Optional", "List").contains(operation)
-                && call.getArguments().size() == 1) {
-            Wire inner = readerFunction(call.getArgument(0), source);
-            return container(operation.toLowerCase(Locale.ROOT), inner, "Integer.MAX_VALUE");
-        }
-        throw new Unsupported("Unsupported buffer read: " + shortText(call));
+        return buffers.read(expression, buffer, source);
     }
 
     Wire write(MethodCallExpr call, String buffer, String field, Wire read, SourceIndex.Source source) {
-        if (read.shape().startsWith("metadata<")
-                && new EntityMetadataAnalyzer(this).writes(call, buffer, field, source)) return read;
-        if (call.getScope().map(Object::toString).orElse("").equals(buffer)
-                && call.getNameAsString().equals("writeById")
-                && call.getArguments().size() == 2
-                && directField(call.getArgument(1)).equals(field)
-                && read.shape().startsWith("enum:")) {
-            var target = index.source(read.shape().substring(5));
-            if (!(call.getArgument(0) instanceof MethodReferenceExpr))
-                throw new Unsupported("Enum ID writer is not a direct accessor");
-            var lookup = target.declaration().getFields().stream()
-                    .flatMap(f -> f.getVariables().stream())
-                    .filter(v -> v.getTypeAsString().startsWith("IntFunction<"))
-                    .toList();
-            if (lookup.size() != 1) throw new Unsupported("Ambiguous enum ID lookup");
-            return new EnumCodecAnalyzer(this)
-                    .idMapper(
-                            new MethodCallExpr(new NameExpr("ByteBufCodecs"), "idMapper")
-                                    .addArgument(new NameExpr(lookup.getFirst().getNameAsString()))
-                                    .addArgument(call.getArgument(0).clone()),
-                            target);
-        }
-        if (call.getScope().isEmpty()) throw new Unsupported("Unscoped write");
-        if (call.getNameAsString().equals("write")
-                && call.getArguments().size() == 1
-                && call.getArgument(0).toString().equals(buffer)
-                && directField(call.getScope().get()).equals(field)
-                && read.shape().startsWith("model:")) return read;
-        if (call.getNameAsString().equals("encode")
-                && call.getArguments().size() == 2
-                && call.getArgument(0).toString().equals(buffer)
-                && directField(call.getArgument(1)).equals(field))
-            return codec(call.getScope().get(), source);
-        if (read.shape().startsWith("enumString:")
-                && call.getScope().get().toString().equals(buffer)
-                && call.getNameAsString().equals("writeUtf")
-                && call.getArguments().size() >= 1
-                && call.getArgument(0) instanceof MethodCallExpr name
-                && name.getNameAsString().equals("getSerializedName")
-                && name.getArguments().isEmpty()
-                && name.getScope().isPresent()
-                && directField(name.getScope().get()).equals(field)) return read;
-        if (read.shape().startsWith("enumSwitch:")
-                && call.getScope().get().toString().equals(buffer)
-                && call.getArguments().size() == 1
-                && call.getArgument(0) instanceof MethodCallExpr accessor
-                && accessor.getArguments().isEmpty()
-                && accessor.getScope().isPresent()
-                && directField(accessor.getScope().get()).equals(field)) {
-            String[] parts = read.shape().split(":");
-            String operation = call.getNameAsString().replaceFirst("^write", "");
-            if (accessor.getNameAsString().equals(parts[2])
-                    && SCALARS.containsKey(operation)
-                    && scalar(operation).shape().equals(parts[3])) return read;
-            throw new Unsupported("Enum ID reader/writer mapping differs");
-        }
-        if (!call.getScope().get().toString().equals(buffer)
-                || !call.getNameAsString().startsWith("write")
-                || call.getArguments().isEmpty()
-                || !directField(call.getArgument(0)).equals(field))
-            throw new Unsupported("Writer does not serialize the matching field directly: " + shortText(call));
-        String operation = call.getNameAsString().substring(5);
-        if (SCALARS.containsKey(operation) && call.getArguments().size() == 1) {
-            Wire scalar = scalar(operation);
-            // Netty writes signed and unsigned values with the same width.
-            if (operation.equals("Byte") && read.shape().equals("UNSIGNED_BYTE"))
-                return new Wire("int", JavaAst.qualified("WireCodecs.UNSIGNED_BYTE"), "UNSIGNED_BYTE");
-            if (operation.equals("Short") && read.shape().equals("UNSIGNED_SHORT"))
-                return new Wire("int", JavaAst.qualified("WireCodecs.UNSIGNED_SHORT"), "UNSIGNED_SHORT");
-            return scalar;
-        }
-        if (operation.equals("Utf") && call.getArguments().size() <= 2)
-            return string(call.getArguments().size() == 1 ? "32767" : integer(call.getArgument(1), source));
-        if (operation.equals("ResourceKey") && call.getArguments().size() == 1)
-            return new Wire("net.kyori.adventure.key.Key", JavaAst.qualified("WireCodecs.IDENTIFIER"), "IDENTIFIER");
-        if (operation.equals("Nbt") && call.getArguments().size() == 1)
-            return new Wire(
-                    "org.stackanvil.packetforge.commons.NbtTag.Compound",
-                    JavaAst.qualified("NbtCodecs.NULLABLE_COMPOUND"),
-                    "NBT_COMPOUND_NULLABLE");
-        if (operation.equals("Enum")
-                && call.getArguments().size() == 1
-                && read.shape().startsWith("enum:")) return read;
-        if (operation.equals("ByteArray") && call.getArguments().size() == 1)
-            return new Wire("byte[]", CodecAst.factory("byteArray", CodecAst.unbounded()), "byteArray");
-        if (operation.equals("Either") && call.getArguments().size() == 3)
-            return either(writerFunction(call.getArgument(1), source), writerFunction(call.getArgument(2), source));
-        if (Set.of("Nullable", "Optional", "Collection").contains(operation)
-                && call.getArguments().size() == 2) {
-            Wire inner = writerFunction(call.getArgument(1), source);
-            return container(
-                    operation.equals("Collection") ? "list" : operation.toLowerCase(Locale.ROOT),
-                    inner,
-                    "Integer.MAX_VALUE");
-        }
-        throw new Unsupported("Unsupported buffer write: " + shortText(call));
+        return buffers.write(call, buffer, field, read, source);
     }
 
     static Wire either(Wire left, Wire right) {
@@ -874,45 +479,6 @@ final class Analyzer {
 
     static final Wire VECTOR =
             new Wire("org.stackanvil.packetforge.commons.Vector3", JavaAst.qualified("VectorCodecs.DOUBLE"), "VECTOR3");
-    private static final AstPattern READ_VECTOR =
-            AstPattern.expression("new $Vector($in.readDouble(), $in.readDouble(), $in.readDouble())");
-    private static final AstPattern WRITE_VECTOR = AstPattern.statement("""
-            {
-                $out.writeDouble($pos.x());
-                $out.writeDouble($pos.y());
-                $out.writeDouble($pos.z());
-            }
-            """);
-
-    private Wire readerFunction(Expression expression, SourceIndex.Source source) {
-        var vector = READ_VECTOR.matchLambda(expression, "in");
-        if (vector.isPresent()
-                && index.resolve(vector.get().type("Vector").asString(), source)
-                        .equals("net.minecraft.world.phys.Vec3")) return VECTOR;
-        if (expression instanceof MethodReferenceExpr reference) {
-            String owner = reference.getScope().toString(), method = reference.getIdentifier();
-            if (method.equals("new")) return modelWire(model(index.resolve(owner, source)));
-            if (owner.equals("FriendlyByteBuf") && method.startsWith("read"))
-                return read(new MethodCallExpr(new NameExpr("input"), method), "input", source);
-        }
-        return codec(expression, source);
-    }
-
-    private Wire writerFunction(Expression expression, SourceIndex.Source source) {
-        if (WRITE_VECTOR.matchLambda(expression, "out", "pos").isPresent()) return VECTOR;
-        if (expression instanceof MethodReferenceExpr reference) {
-            String owner = reference.getScope().toString(), method = reference.getIdentifier();
-            if (method.equals("write") && !owner.equals("FriendlyByteBuf"))
-                return modelWire(model(index.resolve(owner, source)));
-            if (owner.equals("FriendlyByteBuf") && method.startsWith("write")) {
-                String operation = method.substring(5);
-                if (SCALARS.containsKey(operation)) return scalar(operation);
-                if (operation.equals("Utf")) return string("32767");
-            }
-        }
-        return codec(expression, source);
-    }
-
     /** The bounds codec uses two independent flag bits. Both operations must use the factory's element codec. */
     private static void verifyBounds(MethodDeclaration factory) {
         var body = factory.getBody().orElseThrow();
@@ -1420,11 +986,6 @@ final class Analyzer {
         throw new Unsupported("Non-literal codec limit: " + expression);
     }
 
-    static Wire scalar(String operation) {
-        String[] spec = SCALARS.get(operation).split(":", 2);
-        return new Wire(spec[1], JavaAst.field(JavaAst.name("WireCodecs"), spec[0]), spec[0]);
-    }
-
     static Wire string(String max) {
         return new Wire("String", CodecAst.factory("string", CodecAst.number(max)), "UTF8");
     }
@@ -1486,7 +1047,7 @@ final class Analyzer {
         throw new Unsupported("Composite getter is not a direct field accessor: " + shortText(expression));
     }
 
-    private static String directField(Expression expression) {
+    static String directField(Expression expression) {
         if (expression instanceof FieldAccessExpr field && field.getScope() instanceof ThisExpr)
             return field.getNameAsString();
         throw new Unsupported("Expression is not a direct field: " + shortText(expression));
@@ -1514,10 +1075,6 @@ final class Analyzer {
                 .findFirst()
                 .orElseThrow()
                 .getTypeAsString();
-    }
-
-    private static boolean isBuffer(String type) {
-        return Set.of("FriendlyByteBuf", "RegistryFriendlyByteBuf", "ByteBuf").contains(type);
     }
 
     static String shortText(Node node) {

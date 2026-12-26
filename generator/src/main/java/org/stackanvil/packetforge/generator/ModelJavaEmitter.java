@@ -123,10 +123,7 @@ final class ModelJavaEmitter {
         for (int i = 0; i < model.fields().size(); i++) {
             var field = model.fields().get(i);
             String local = "$field_" + field.name();
-            body.addStatement(JavaAst.localStatement(
-                    field.read().type(),
-                    local,
-                    JavaAst.call(JavaAst.name("READ_" + i), "decode", JavaAst.name("input"))));
+            body.addStatement(CodecAst.readLocal(field.read().type(), local, JavaAst.name("READ_" + i)));
             arguments.add(JavaAst.name(local));
         }
         body.addStatement(JavaAst.returnValue(JavaAst.object(simple, arguments.toArray(Expression[]::new))));
@@ -137,11 +134,9 @@ final class ModelJavaEmitter {
         if (model.program() != null) return model.program().encode().clone();
         var body = new BlockStmt();
         for (int i = 0; i < model.fields().size(); i++) {
-            body.addStatement(JavaAst.expressionStatement(JavaAst.call(
-                    JavaAst.name("WRITE_" + i),
-                    "encode",
-                    JavaAst.name("output"),
-                    JavaAst.call(JavaAst.name("value"), model.fields().get(i).name()))));
+            var value =
+                    JavaAst.call(JavaAst.name("value"), model.fields().get(i).name());
+            body.addStatement(CodecAst.write(JavaAst.name("WRITE_" + i), value));
         }
         return body;
     }

@@ -118,6 +118,18 @@ final class CommandPacketAnalyzer {
 
     record Layout(SourceIndex.Source entry, String stubReader, boolean registryBacked) {}
 
+    private static final AstPattern REGISTRY_VIEW = AstPattern.expression(
+            "$raw.mapStream($s -> new RegistryFriendlyByteBuf($s.unwrap(), RegistryAccess.fromRegistryOfRegistries(BuiltInRegistries.REGISTRY)))");
+
+    static boolean accepts(Expression codec, SourceIndex.Source source) {
+        // Keep the command graph checks mandatory if a version changes the packet declaration.
+        if (source.name().equals("net.minecraft.network.protocol.game.ClientboundCommandsPacket")) return true;
+        var mapped = REGISTRY_VIEW.match(codec);
+        if (mapped.isPresent())
+            codec = source.findInitializer(mapped.get().name("raw")).orElse(null);
+        return PACKET_CODEC.match(codec).isPresent();
+    }
+
     Lowered lower(Expression codec, SourceIndex.Source source) {
         var layout = inspect(codec, source);
         if (!layout.registryBacked()) return legacyNodes(layout.entry(), new CommandArgumentAnalyzer(analyzer).table());
@@ -125,9 +137,7 @@ final class CommandPacketAnalyzer {
     }
 
     Layout inspect(Expression codec, SourceIndex.Source source) {
-        var mapped = AstPattern.expression(
-                        "$raw.mapStream($s -> new RegistryFriendlyByteBuf($s.unwrap(), RegistryAccess.fromRegistryOfRegistries(BuiltInRegistries.REGISTRY)))")
-                .match(codec);
+        var mapped = REGISTRY_VIEW.match(codec);
         if (mapped.isPresent()) codec = source.initializer(mapped.get().name("raw"));
         var packet = PACKET_CODEC.require(codec, AstPattern.bindings(), "Unknown command packet composite layout");
         requireOwner(packet, "Packet", source, source.name());
@@ -179,7 +189,7 @@ final class CommandPacketAnalyzer {
         {
             int $type = $flags & 3;
             if ($type == 2) {
-                StreamCodec<RegistryFriendlyByteBuf, ? extends ClientboundCommandsPacket.NodeStub> $codec = ($flags & 16) != 0
+                StreamCodec<RegistryFriendlyByteBuf, ? extends $Stub> $codec = ($flags & 16) != 0
                     ? $$suggested
                     : $$plain;
                 return $codec.decode($input);
@@ -192,6 +202,13 @@ final class CommandPacketAnalyzer {
                         reader.getBody().orElseThrow(),
                         parameters(reader, "input", "flags"),
                         "Unknown registry-backed command stub");
+        if (!reader.getType().isClassOrInterfaceType()
+                || !stubs.type("Stub").isClassOrInterfaceType()
+                || !analyzer.index
+                        .resolve(stubs.type("Stub").asClassOrInterfaceType().getNameWithScope(), source)
+                        .equals(analyzer.index.resolve(
+                                reader.getType().asClassOrInterfaceType().getNameWithScope(), source)))
+            throw new Unsupported("Command stub codec differs from the reader return type");
         stubFields(source, stubs.expression("literal"), List.of("id"));
         var plain = stubFields(source, stubs.expression("plain"), List.of("id", "argument"));
         var suggested =

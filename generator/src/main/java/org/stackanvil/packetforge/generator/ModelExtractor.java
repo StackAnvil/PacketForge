@@ -11,6 +11,7 @@ import com.github.javaparser.ast.expr.NameExpr;
 import com.github.javaparser.ast.expr.ObjectCreationExpr;
 import java.util.List;
 import java.util.Set;
+import java.util.StringJoiner;
 import java.util.function.Supplier;
 import org.stackanvil.packetforge.generator.Analyzer.Field;
 import org.stackanvil.packetforge.generator.Analyzer.Wire;
@@ -37,19 +38,20 @@ final class ModelExtractor {
     }
 
     private ExtractionAttempt specialized(Expression codec, SourceIndex.Source source, String generatedName) {
-        return switch (source.name()) {
-            case "net.minecraft.network.protocol.game.ClientboundCommandsPacket" ->
-                attempt(() -> {
-                    var lowered = new CommandPacketAnalyzer(analyzer).lower(codec, source);
-                    return new ModelLayout(lowered.fields(), null, lowered.validations(), "");
-                });
-            case "net.minecraft.network.protocol.game.ClientboundPlayerInfoUpdatePacket" ->
-                attempt(() -> ModelLayout.program(new ActionSetAnalyzer(analyzer).lower(codec, source, generatedName)));
-            case "net.minecraft.network.protocol.login.ClientboundCustomQueryPacket",
-                    "net.minecraft.network.protocol.login.ServerboundCustomQueryAnswerPacket" ->
-                attempt(() -> ModelLayout.fields(new LoginQueryAnalyzer(analyzer).lower(codec, source)));
-            default -> NotApplicable.INSTANCE;
-        };
+        if (CommandPacketAnalyzer.accepts(codec, source))
+            return attempt(() -> {
+                var lowered = new CommandPacketAnalyzer(analyzer).lower(codec, source);
+                return new ModelLayout(lowered.fields(), null, lowered.validations(), "");
+            });
+        if (!(codec instanceof MethodCallExpr call)
+                || !call.getNameAsString().equals("codec")
+                || !CodecMethods.accepts(codec)) return NotApplicable.INSTANCE;
+        if (ActionSetAnalyzer.accepts(source))
+            return attempt(
+                    () -> ModelLayout.program(new ActionSetAnalyzer(analyzer).lower(codec, source, generatedName)));
+        if (LoginQueryAnalyzer.accepts(source))
+            return attempt(() -> ModelLayout.fields(new LoginQueryAnalyzer(analyzer).lower(codec, source)));
+        return NotApplicable.INSTANCE;
     }
 
     private ExtractionAttempt general(Expression codec, SourceIndex.Source source, String generatedName) {
@@ -68,18 +70,20 @@ final class ModelExtractor {
         ExtractionAttempt imperative = imperative(codec, source, generatedName);
         if (imperative instanceof Matched) return imperative;
 
-        ExtractionAttempt projection =
-                attempt(() -> ModelLayout.fields(new LinearWireProjection(analyzer).lower(codec, source)));
+        ExtractionAttempt projection = CodecMethods.accepts(codec)
+                ? attempt(() -> ModelLayout.fields(new LinearWireProjection(analyzer).lower(codec, source)))
+                : NotApplicable.INSTANCE;
         if (projection instanceof Matched) return projection;
 
         String original = direct instanceof Rejected rejected
                 ? rejected.reason()
                 : "Unsupported codec declaration: " + Analyzer.shortText(codec);
-        if (imperative instanceof Rejected rejected && projection instanceof Rejected projected) {
-            return new Rejected(
-                    original + "; imperative: " + rejected.reason() + "; projection: " + projected.reason());
-        }
-        return new Rejected(original);
+        var failures = new StringJoiner("; ");
+        failures.add(original);
+        if (operations instanceof Rejected reason) failures.add("enum operation: " + reason.reason());
+        if (imperative instanceof Rejected reason) failures.add("imperative: " + reason.reason());
+        if (projection instanceof Rejected reason) failures.add("projection: " + reason.reason());
+        return new Rejected(failures.toString());
     }
 
     private ExtractionAttempt declarative(Expression codec, SourceIndex.Source source) {

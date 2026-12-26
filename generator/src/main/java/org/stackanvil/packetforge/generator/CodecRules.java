@@ -1,6 +1,7 @@
 package org.stackanvil.packetforge.generator;
 
 import static org.stackanvil.packetforge.generator.Analyzer.*;
+import static org.stackanvil.packetforge.generator.BufferOperations.scalar;
 
 import com.github.javaparser.ast.expr.*;
 import java.util.*;
@@ -207,7 +208,13 @@ final class CodecRules {
         if (call.getTypeArguments().isPresent()) call = call.clone().removeTypeArguments();
         for (var rule : RULES) {
             var match = rule.pattern.match(call);
-            if (match.isPresent()) return Optional.of(rule.lower.apply(new Operands(analyzer, source, match.get())));
+            if (match.isEmpty()) continue;
+            try {
+                return Optional.of(rule.lower.apply(new Operands(analyzer, source, match.get())));
+            } catch (Unsupported failure) {
+                throw new Unsupported("Cannot apply " + rule.pattern.describe() + " to " + shortText(call) + " in "
+                        + source.name() + ". " + failure.getMessage());
+            }
         }
         return Optional.empty();
     }

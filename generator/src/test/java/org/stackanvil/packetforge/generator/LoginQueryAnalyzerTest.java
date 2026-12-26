@@ -15,8 +15,8 @@ class LoginQueryAnalyzerTest {
 
     private static final String QUERY = """
         package net.minecraft.network.protocol.login;
-        record ClientboundCustomQueryPacket(int transactionId, Payload payload) {
-            ClientboundCustomQueryPacket(FriendlyByteBuf buffer) {
+        record RenamedQuery(int transactionId, Payload payload) {
+            RenamedQuery(FriendlyByteBuf buffer) {
                 this(buffer.readVarInt(), payload(buffer.readIdentifier(), buffer));
             }
             void write(FriendlyByteBuf target) {
@@ -38,15 +38,16 @@ class LoginQueryAnalyzerTest {
     private List<Analyzer.Field> analyze(String source, String discarded) throws Exception {
         Path directory = temporary.resolve("net/minecraft/network/protocol/login");
         Files.createDirectories(directory);
-        Files.writeString(directory.resolve("ClientboundCustomQueryPacket.java"), source);
+        Files.writeString(directory.resolve("RenamedQuery.java"), source);
         Files.writeString(
                 directory.resolve("Discarded.java"), "package net.minecraft.network.protocol.login; " + discarded);
         var analyzer = new Analyzer(temporary);
-        return new LoginQueryAnalyzer(analyzer)
-                .lower(
-                        StaticJavaParser.parseExpression(
-                                "Packet.codec(ClientboundCustomQueryPacket::write, ClientboundCustomQueryPacket::new)"),
-                        analyzer.index.source("net.minecraft.network.protocol.login.ClientboundCustomQueryPacket"));
+        return new ModelExtractor(analyzer)
+                .extract(
+                        StaticJavaParser.parseExpression("Packet.codec(RenamedQuery::write, RenamedQuery::new)"),
+                        analyzer.index.source("net.minecraft.network.protocol.login.RenamedQuery"),
+                        "RenamedQuery")
+                .fields();
     }
 
     private static final String DISCARDED = "record Discarded(Identifier id) { void write(FriendlyByteBuf target) {} }";
@@ -65,6 +66,16 @@ class LoginQueryAnalyzerTest {
                 "WireCodecs.remainingBytes(Integer.MAX_VALUE)",
                 fields.get(2).write().codec().toString());
         assertTrue(fields.get(2).read().projection().contains("discarded-query-data"));
+    }
+
+    @Test
+    void identifiesTheFirstMismatchedOperationInARenamedPacket() {
+        var failure = assertThrows(
+                SourceIndex.Unsupported.class,
+                () -> analyze(QUERY.replace("target.writeIdentifier", "target.writeUtf"), DISCARDED));
+        assertTrue(failure.getMessage().contains("at line "));
+        assertTrue(failure.getMessage().contains("expected $output.writeIdentifier"));
+        assertTrue(failure.getMessage().contains("found target.writeUtf"));
     }
 
     @Test

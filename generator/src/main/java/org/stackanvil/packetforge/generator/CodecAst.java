@@ -5,6 +5,7 @@ import static org.stackanvil.packetforge.generator.JavaAst.*;
 import com.github.javaparser.ast.ArrayCreationLevel;
 import com.github.javaparser.ast.NodeList;
 import com.github.javaparser.ast.expr.*;
+import com.github.javaparser.ast.stmt.ExpressionStmt;
 import java.util.List;
 import org.stackanvil.packetforge.generator.Analyzer.DispatchCase;
 import org.stackanvil.packetforge.generator.Analyzer.Wire;
@@ -17,6 +18,14 @@ final class CodecAst {
 
     static MethodCallExpr factory(String method, Expression... operands) {
         return staticCall("WireCodecs", method, operands);
+    }
+
+    static ExpressionStmt readLocal(String type, String local, Expression codec) {
+        return localStatement(type, local, call(codec, "decode", name("input")));
+    }
+
+    static ExpressionStmt write(Expression codec, Expression value) {
+        return expressionStatement(call(codec, "encode", name("output"), value));
     }
 
     static Expression model(String type) {

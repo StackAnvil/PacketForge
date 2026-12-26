@@ -87,6 +87,19 @@ class ModelExtractorTest {
     }
 
     @Test
+    void ordinaryRecordWithTransactionFieldsKeepsItsOwnLayout() throws Exception {
+        var layout = extract("net.minecraft.fixture.Transfer", """
+            record Transfer(int transactionId, int payload) {
+                Transfer(FriendlyByteBuf in){this(in.readVarInt(),in.readInt());}
+                void write(FriendlyByteBuf out){out.writeVarInt(this.transactionId);out.writeInt(this.payload);}
+            }
+            """, "Packet.codec(Transfer::write, Transfer::new)");
+        assertEquals(
+                List.of("VAR_INT", "INT"),
+                layout.fields().stream().map(f -> f.read().shape()).toList());
+    }
+
+    @Test
     void specializedFailureIsTerminalEvenWhenAGeneralRuleWouldAcceptTheCodec() {
         var failure = assertThrows(
                 SourceIndex.Unsupported.class,
@@ -94,7 +107,9 @@ class ModelExtractorTest {
                         "net.minecraft.network.protocol.game.ClientboundCommandsPacket",
                         "class ClientboundCommandsPacket {}",
                         "StreamCodec.unit(new ClientboundCommandsPacket())"));
-        assertEquals("Unknown command packet composite layout", failure.getMessage());
+        assertTrue(failure.getMessage().contains("Unknown command packet composite layout"));
+        assertTrue(failure.getMessage().contains("StreamCodec.composite"));
+        assertTrue(failure.getMessage().contains("StreamCodec.unit"));
     }
 
     @Test

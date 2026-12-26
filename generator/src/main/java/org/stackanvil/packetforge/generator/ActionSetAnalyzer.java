@@ -19,13 +19,42 @@ final class ActionSetAnalyzer {
     }
 
     private static final AstPattern READ = AstPattern.statement("""
-{this.actions=$input.readEnumSet($Action.class);
- this.entries=$factory(this.actions).apply(ByteBufCodecs.list()).decode($input);}
-""");
+            {
+                this.actions = $input.readEnumSet($Action.class);
+                this.entries = $factory(this.actions).apply(ByteBufCodecs.list()).decode($input);
+            }
+            """);
     private static final AstPattern WRITE = AstPattern.statement("""
-{$output.writeEnumSet(this.actions,$Action.class);
- $factory(this.actions).apply(ByteBufCodecs.list()).encode($output,this.entries);}
-""");
+            {
+                $output.writeEnumSet(this.actions, $Action.class);
+                $factory(this.actions).apply(ByteBufCodecs.list()).encode($output, this.entries);
+            }
+            """);
+
+    private static final AstPattern ENTRY_FACTORY = AstPattern.statement("""
+            return StreamCodec.of(($out, $entry) -> {
+                $out.writeUUID($entry.profileId());
+                for ($WriteAction $writeAction : $actions) {
+                    $writeAction.$writer.write($out, $entry);
+                }
+            }, $in -> {
+                $Builder $builder = new $Builder($in.readUUID());
+                for ($ReadAction $readAction : $actions) {
+                    $readAction.$reader.read($builder, $in);
+                }
+                return $builder.build();
+            });
+            """);
+
+    static boolean accepts(SourceIndex.Source source) {
+        return source.declaration().getFieldByName("actions").isPresent()
+                && source.declaration().getFieldByName("entries").isPresent()
+                && source.declaration().getConstructors().stream()
+                        .anyMatch(c -> c.findFirst(
+                                        MethodCallExpr.class,
+                                        call -> call.getNameAsString().equals("readEnumSet"))
+                                .isPresent());
+    }
 
     private record Shape(
             EnumDeclaration enumeration,
@@ -61,23 +90,18 @@ final class ActionSetAnalyzer {
                 "java.util.List<org.stackanvil.packetforge.commons.ActionEntry<" + key.type() + ">>",
                 null,
                 "action-entries<dispatch:" + table + ">");
-        Expression payloads = JavaAst.call(
-                JavaAst.qualified("org.stackanvil.packetforge.protocol.GeneratedWireCodecs"), table + "_payloads");
-        Expression entryCodec = JavaAst.staticCall(
-                "WireCodecs",
-                "list",
-                JavaAst.staticCall("ActionSetCodecs", "entry", JavaAst.name("actions"), payloads),
-                JavaAst.qualified("Integer.MAX_VALUE"));
-        BlockStmt decoder = JavaAst.block(
-                JavaAst.localStatement("var", "actions", JavaAst.call(mask.codec(), "decode", JavaAst.name("input"))),
-                JavaAst.localStatement("var", "entries", JavaAst.call(entryCodec, "decode", JavaAst.name("input"))),
-                JavaAst.returnValue(JavaAst.object(generated, JavaAst.name("actions"), JavaAst.name("entries"))));
-        BlockStmt encoder = JavaAst.block(
+        var actions = JavaAst.name("actions");
+        var payloads = CodecAst.tableMethod(table, "_payloads");
+        var entry = JavaAst.staticCall("ActionSetCodecs", "entry", actions, payloads);
+        var entries = CodecAst.factory("list", entry, CodecAst.unbounded());
+        var decoder = JavaAst.block(
+                CodecAst.readLocal("var", "actions", mask.codec()),
+                CodecAst.readLocal("var", "entries", entries),
+                JavaAst.returnValue(JavaAst.object(generated, actions, JavaAst.name("entries"))));
+        var encoder = JavaAst.block(
                 JavaAst.localStatement("var", "actions", JavaAst.call(JavaAst.name("value"), "actions")),
-                JavaAst.expressionStatement(
-                        JavaAst.call(mask.codec(), "encode", JavaAst.name("output"), JavaAst.name("actions"))),
-                JavaAst.expressionStatement(JavaAst.call(
-                        entryCodec, "encode", JavaAst.name("output"), JavaAst.call(JavaAst.name("value"), "entries"))));
+                CodecAst.write(mask.codec(), actions),
+                CodecAst.write(entries, JavaAst.call(JavaAst.name("value"), "entries")));
         return new ProgramLowerer.Lowered(
                 List.of(
                         new Field("actions", "EnumSet<" + enumName + ">", mask, mask),
@@ -98,44 +122,18 @@ final class ActionSetAnalyzer {
         if (!(enumSource.declaration() instanceof EnumDeclaration enumeration))
             throw new Unsupported("Action mask target is not an enum");
         var entryFactory = source.method(bindings.name("factory"), 1);
-        String actions = entryFactory.getParameter(0).getNameAsString();
-        var body = entryFactory.getBody().get().getStatements();
-        if (!entryFactory.isStatic()
-                || body.size() != 1
-                || !(body.get(0) instanceof ReturnStmt returned)
-                || !(returned.getExpression().orElse(null) instanceof MethodCallExpr composite)
-                || !composite.getScope().map(Object::toString).orElse("").equals("StreamCodec")
-                || !composite.getNameAsString().equals("of")
-                || composite.getArguments().size() != 2
-                || !(composite.getArgument(0) instanceof LambdaExpr entryWriter)
-                || !(composite.getArgument(1) instanceof LambdaExpr entryReader)
-                || entryWriter.getParameters().size() != 2
-                || entryReader.getParameters().size() != 1) throw new Unsupported("Unknown action entry factory");
-        var readBody = block(entryReader);
-        var writeBody = block(entryWriter);
-        String entryInput = entryReader.getParameter(0).getNameAsString(),
-                entryOutput = entryWriter.getParameter(0).getNameAsString(),
-                entryValue = entryWriter.getParameter(1).getNameAsString();
-        if (readBody.getStatements().size() != 3
-                || writeBody.getStatements().size() != 2
-                || !(expression(readBody.getStatement(0)) instanceof VariableDeclarationExpr variables)
-                || variables.getVariables().size() != 1
-                || !(variables.getVariable(0).getInitializer().orElse(null)
-                        instanceof ObjectCreationExpr builderCreation)
-                || !builderCreation.getArguments().toString().equals("[" + entryInput + ".readUUID()]"))
-            throw new Unsupported("Unknown action entry UUID/builder reader");
-        String builder = variables.getVariable(0).getNameAsString();
-        String builderName = analyzer.index.resolve(builderCreation.getTypeAsString(), source);
-        var builderSource = analyzer.index.source(builderName);
-        if (!(readBody.getStatement(2) instanceof ReturnStmt built)
-                || !built.getExpression().map(Object::toString).orElse("").equals(builder + ".build()"))
-            throw new Unsupported("Action entry builder result is transformed");
-        if (!writeBody.getStatement(0).toString().equals(entryOutput + ".writeUUID(" + entryValue + ".profileId());"))
-            throw new Unsupported("Action entry writer has a different identifier");
-        String readerField =
-                actionLoop(readBody.getStatement(1), actions, enumName, enumSource, "read", builder, entryInput);
-        String writerField =
-                actionLoop(writeBody.getStatement(1), actions, enumName, enumSource, "write", entryOutput, entryValue);
+        if (!entryFactory.isStatic()) throw new Unsupported("Action entry factory must be static");
+        var entry = ENTRY_FACTORY.require(
+                entryFactory.getBody().orElseThrow(),
+                AstPattern.bindings()
+                        .withName("actions", entryFactory.getParameter(0).getNameAsString()),
+                "Action entry must transfer the UUID and traverse the selected actions in order");
+        for (String role : List.of("ReadAction", "WriteAction"))
+            if (!analyzer.index.resolve(entry.type(role).asString(), source).equals(enumName))
+                throw new Unsupported("Entry loop uses a different enum from the action mask");
+        var builderSource = analyzer.index.source(
+                analyzer.index.resolve(entry.type("Builder").asString(), source));
+        String readerField = entry.name("reader"), writerField = entry.name("writer");
         verifyBuilder(builderSource);
         EnumDispatch.captures(enumeration, "id", readerField, writerField);
         return new Shape(enumeration, enumSource, builderSource, readerField, writerField);
@@ -210,34 +208,6 @@ final class ActionSetAnalyzer {
                             .isEmpty()) throw new Unsupported("Action builder or record transforms its fields");
     }
 
-    private String actionLoop(
-            Statement statement,
-            String actions,
-            String enumeration,
-            SourceIndex.Source source,
-            String method,
-            String first,
-            String second) {
-        if (!(statement instanceof ForEachStmt loop)
-                || !loop.getIterable().toString().equals(actions)
-                || loop.getVariable().getVariables().size() != 1
-                || !analyzer.index
-                        .resolve(loop.getVariable().getVariable(0).getTypeAsString(), source)
-                        .equals(enumeration)) throw new Unsupported("Unknown action traversal order");
-        Statement operation = loop.getBody();
-        if (operation instanceof BlockStmt block && block.getStatements().size() == 1)
-            operation = block.getStatement(0);
-        if (!(expression(operation) instanceof MethodCallExpr call)
-                || !call.getNameAsString().equals(method)
-                || !call.getArguments().stream().map(Object::toString).toList().equals(List.of(first, second))
-                || !(call.getScope().orElse(null) instanceof FieldAccessExpr field)
-                || !field.getScope()
-                        .toString()
-                        .equals(loop.getVariable().getVariable(0).getNameAsString()))
-            throw new Unsupported("Action loop has additional operations");
-        return field.getNameAsString();
-    }
-
     private void normalizeNullable(Node body, String buffer) {
         for (var call : new ArrayList<>(body.findAll(MethodCallExpr.class)))
             if (Set.of("readNullable", "writeNullable").contains(call.getNameAsString())
@@ -253,10 +223,5 @@ final class ActionSetAnalyzer {
         return lambda.getBody() instanceof BlockStmt block
                 ? block.clone()
                 : new BlockStmt().addStatement(lambda.getBody().clone());
-    }
-
-    private Expression expression(Statement statement) {
-        if (!(statement instanceof ExpressionStmt expression)) throw new Unsupported("Unknown action-set statement");
-        return expression.getExpression();
     }
 }

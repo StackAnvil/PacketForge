@@ -189,6 +189,19 @@ class CodecVariantAnalyzerTest {
     }
 
     @Test
+    void malformedBuildersStopBeforeAssigningIds() throws Exception {
+        for (String builder : List.of(
+                "notALambda", "() -> b", "b -> b.withBundlePacket(Key.VALUE, Packet::new)", "b -> b.unknown()")) {
+            var analyzer = fixture(false, false);
+            source(
+                    "GameProtocols",
+                    "class GameProtocols { static Object TEMPLATE = ProtocolInfoBuilder.serverboundProtocol(ConnectionProtocol.PLAY, "
+                            + builder + "); }");
+            assertThrows(SourceIndex.Unsupported.class, analyzer::analyze, builder);
+        }
+    }
+
+    @Test
     void unknownRegistrationArityFailsBeforeItCanAssignWireIds() throws Exception {
         Analyzer analyzer = fixture(false, false);
         source("GameProtocols", """

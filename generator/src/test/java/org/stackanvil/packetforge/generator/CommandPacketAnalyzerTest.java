@@ -95,6 +95,14 @@ class CommandPacketAnalyzerTest {
     }
 
     @Test
+    void selectsCommandsByCodecStructureForARenamedPacket() throws Exception {
+        inspect(SOURCE);
+        var packet = new Analyzer(temporary).index.source("net.minecraft.fixture.TreePacket");
+        assertTrue(CommandPacketAnalyzer.accepts(packet.initializer("STREAM_CODEC"), packet));
+        assertFalse(CommandPacketAnalyzer.accepts(packet.initializer("ENTRIES"), packet));
+    }
+
+    @Test
     void followsRolesAcrossRenamedLocalsAndPrivateHelpers() throws Exception {
         assertEquals("net.minecraft.fixture.TreePacket.Entry", inspect(SOURCE).name());
         String renamed = SOURCE.replaceAll("\\bmask\\b", "bits")

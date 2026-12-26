@@ -196,9 +196,27 @@ Login handlers leave all packets visible to application listeners. Applications 
 
 ## Extraction
 
-`SourceIndex` resolves explicit imports and nested declarations without loading game classes. `Analyzer` walks each fluent protocol builder from its receiver outward. Registration order determines numeric IDs. A bundle delimiter consumes a wire ID. The enclosing builder determines protocol state and direction.
+Run `./gradlew :protocol:generateProtocol` to trace a packet from Minecraft source to Java output. The generator reads source without loading game classes.
 
-The analyzer lowers accepted codecs into a small intermediate representation. `ModelExtractor` selects specialized and general extraction rules. Rule attempts report matched, rejected, or not applicable results, and `ModelLayout` carries the extracted serialization separately from model identity and caching. Specialized packet failures are terminal; general fallback rules retain their rejection diagnostics. `CodecRules` matches built-in codec factories with whole-call `AstPattern` rules and resolves captured operands in their original source scope; a matched rule with a bad operand fails instead of falling through. `CodecMethods` resolves packet and member reader/writer pairs and recognizes direct buffer forwarding. `CodecHeader` checks ordered shared header fields and compares their reader and writer wire types. `EnumDiscriminator` and `EnumDispatch` resolve ordinal enum discriminators and build declaration-ordered payload tables. `QueryPayloadFallback` and `RemainingBytes` recognize and emit bounded remaining-byte payloads. `EnumCodecAnalyzer` keeps enum ID accessors, constructor captures, factories, and matching switch tables separate from general codec analysis. Command packet rules also use `AstPattern` matching with identifier and type bindings. Local renaming, comments, and redundant parentheses do not change recognition. Operators, calls, argument order, statement counts, and wire-record layouts remain checked. Each field records its original type, generated type, decoder, encoder, and wire shape. `ModelJavaEmitter` builds record and enum declarations, codec methods, and constructor guards as Java syntax nodes. `ModelNames` derives public names and applies them to parsed Java symbols. It preserves source identities and string literals. `Emitter` handles schema selection, protocol tables, file output, and the report. Palantir Java Format styles each emitted compilation unit.
+| Stage | Where to look | What to check |
+| --- | --- | --- |
+| Find packets | `ProtocolRegistrations`, `SourceIndex` | Follow the builder calls in order. Each packet and bundle delimiter takes the next ID for its state and direction. |
+| Select a layout | `Analyzer`, `ModelExtractor` | Resolve the registered codec field. A specialized rule that rejects a layout stops extraction for that packet. |
+| Check the bytes | `CodecRules`, `CodecMethods`, `BufferOperations` | Compare the fields, limits and byte order in both directions. Each `Wire` records a Java type, a codec expression and a wire shape. |
+| Resolve dependencies | `SchemaGraph`, `PayloadApi`, `ComponentReferences`, `ModelNames` | Follow references from registrations to models and dispatch tables. Bind public types before renaming Java symbols. |
+| Write Java | `CodecAst`, `ModelJavaEmitter`, `PayloadJavaEmitter`, `Emitter` | Build JavaParser nodes and format each file with Palantir Java Format. Inspect the report in `protocol/build/generated/resources/packetforge/protocol.json`. |
+
+### Trace two 26.4 packets
+
+Start in `build/minecraft/26.4/sources/net/minecraft/network/protocol/game/GameProtocols.java`. Compare each packet with its generated record in `protocol/build/generated/java/org/stackanvil/packetforge/protocol/packet/game/`.
+
+**Health update.** `ClientboundSetHealthPacket` uses a buffer constructor and a writer. The constructor reads a float, a variable-length integer and another float. `BufferOperations` pairs those reads with the writes. The generated record has three fields in that order. The middle field, `food`, uses `WireCodecs.VAR_INT`. Replacing the writer with `writeInt` changes the bytes even though the Java field still has type `int`.
+
+**Command suggestions.** Follow `ServerboundCommandSuggestionPacket.STREAM_CODEC` into `createStreamCodec(32500)`. The factory passes `maxLength` to `ByteBufCodecs.stringUtf8`. `StaticCodecResolver` follows the argument into the factory. `CodecRules` builds the expression `WireCodecs.string(32500)` for the second field, `command`. Check the registered field before copying this limit. The chat-only reader calls the same factory with 256.
+
+### Choose an extraction rule
+
+Use `AstPattern` for a recurring source layout. A matching factory with an invalid operand fails immediately. For a required statement pattern, the diagnostic shows the expected operation and the source that failed to match. For example, a query writer that calls `writeUtf` instead of `writeIdentifier` fails at the channel write. Check the source line and the reader before changing the pattern.
 
 `ProgramLowerer` coordinates imperative serialization lowering through focused helpers. `ImperativeContext` holds the fields, operations, and generated helpers for one codec. `ImperativeTypes` maps Java value types and optional getters to wire codecs, `ObjectProjection` maps constructor arguments to fields, and `ImperativeTranslator` rewrites buffer operations, control flow, locals, numeric conversions, and static helpers with primitive or buffer parameters. It preserves explicit numeric narrowing and widening. Independent read/write sequences can project game-object construction and normalization into physical wire fields. The report retains the source expressions for both directions. Conditional reads and mismatched operation counts remain unsupported by this projection. It omits game listeners and unrelated methods.
 
@@ -223,6 +241,19 @@ Command trees expose `CommandNode<SerializableArgumentTypesPayload, Serializable
 Use `AstPattern` to describe the Java code that reads or writes a value. For example, `return $$codec.decode($input);` matches one return statement. Bind `$input` to the method parameter. The matcher captures the receiver as `$$codec`, which can be a field or a call such as `select(context)`. Resolve that expression before accepting the match. Repeated names and captures must agree.
 
 Use `CodecMethods.of` to find the reader and writer of an anonymous codec in either declaration order. Use `matchLambda` to bind lambda parameters by position. Check both directions and add a negative test that changes the wire layout, such as an extra read or a swapped argument.
+
+### Measure an upgrade
+
+Compare the last commit before the upgrade with the first commit that supports the new version. Include all upgrade commits in that range. Keep unrelated refactors outside it. Run these commands from the repository root.
+
+```sh
+before=12813d5^
+after=12813d5
+git diff --stat "$before" "$after" -- generator/src/main/java
+git diff --stat "$before" "$after" -- generator/src/test/java
+```
+
+The 26.3 to 26.4 upgrade changed 10 production generator files, added 240 lines and removed 15. It also changed one generator test file. For the next upgrade, replace both revisions. Record the file count, additions and deletions separately for production and tests. Run `./gradlew build` and check registration coverage before comparing the totals. A smaller diff can still miss a packet or change its bytes.
 
 ## Generator CLI
 

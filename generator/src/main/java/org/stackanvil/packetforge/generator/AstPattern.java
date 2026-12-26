@@ -84,7 +84,39 @@ final class AstPattern {
     }
 
     Bindings require(Node actual, Bindings known, String reason) {
-        return match(actual, known).orElseThrow(() -> new Unsupported(reason));
+        return match(actual, known).orElseThrow(() -> new Unsupported(reason + mismatch(actual, known)));
+    }
+
+    /** Replay a failed block only for diagnostics, retaining captures from preceding statements. */
+    private String mismatch(Node actual, Bindings known) {
+        if (pattern instanceof BlockStmt expected && actual instanceof BlockStmt found) {
+            var captures = new Bindings(known);
+            int shared = Math.min(
+                    expected.getStatements().size(), found.getStatements().size());
+            for (int i = 0; i < shared; i++) {
+                if (!matches(expected.getStatement(i), found.getStatement(i), captures))
+                    return difference(expected.getStatement(i), found.getStatement(i));
+            }
+            if (expected.getStatements().size() != found.getStatements().size())
+                return location(found) + " expected " + expected.getStatements().size() + " statements, found "
+                        + found.getStatements().size();
+        }
+        return difference(pattern, actual);
+    }
+
+    private static String difference(Node expected, Node actual) {
+        return location(actual) + " expected " + Analyzer.shortText(expected) + ", found "
+                + (actual == null ? "no expression" : Analyzer.shortText(actual));
+    }
+
+    private static String location(Node actual) {
+        return actual == null
+                ? "."
+                : actual.getBegin().map(p -> " at line " + p.line + ",").orElse(".");
+    }
+
+    String describe() {
+        return Analyzer.shortText(pattern);
     }
 
     private static JavaParser parser() {

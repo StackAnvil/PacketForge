@@ -71,7 +71,10 @@ class CodecRulesTest {
     @Test
     void propagatesFailedOperandsInsteadOfFallingThrough() throws Exception {
         var fixture = fixture();
-        assertThrows(Unsupported.class, () -> match(fixture, "ByteBufCodecs.stringUtf8(UNKNOWN)"));
+        var failure = assertThrows(Unsupported.class, () -> match(fixture, "ByteBufCodecs.stringUtf8(UNKNOWN)"));
+        assertTrue(failure.getMessage().contains("ByteBufCodecs.stringUtf8($$max)"));
+        assertTrue(failure.getMessage().contains("ByteBufCodecs.stringUtf8(UNKNOWN)"));
+        assertTrue(failure.getMessage().contains("fixture.Constants"));
         assertThrows(
                 Unsupported.class,
                 () -> match(
