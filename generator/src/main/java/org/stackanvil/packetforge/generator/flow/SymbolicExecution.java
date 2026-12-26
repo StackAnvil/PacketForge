@@ -10,16 +10,6 @@ public final class SymbolicExecution {
     private static final int MAX_PATHS = 256;
     private static final int MAX_STEPS = 65536;
 
-    private record Input(int position, String shape) {}
-
-    private sealed interface Decision permits Bit, Tag {
-        Input input();
-    }
-
-    private record Bit(Input input, int mask) implements Decision {}
-
-    private record Tag(Input input, Object value) implements Decision {}
-
     private record Converted(Input source, String operation) {}
 
     private record Offset(Input input, int amount) {}
@@ -45,27 +35,27 @@ public final class SymbolicExecution {
         }
     }
 
-    private final Map<Variable, Object> values = new HashMap<>();
     private final Set<Input> splitWords = new HashSet<>();
     private final List<Input> stream = new ArrayList<>();
+    private final List<Field> sequence = new ArrayList<>();
     private final List<Object> written = new ArrayList<>();
     private Map<Decision, Boolean> facts;
     private int remaining = MAX_STEPS;
 
     // Replay from the start on each new decision. This keeps local mutations isolated
     // and lets conditions in the writer reuse all decisions made by the reader.
-    public static int verify(CodecFlow flow) {
+    public static CodecFlow trace(java.util.function.Consumer<SymbolicExecution> codec) {
         var machine = new SymbolicExecution();
         Deque<Map<Decision, Boolean>> pending = new ArrayDeque<>();
         pending.push(Map.of());
-        int paths = 0;
+        var paths = new ArrayList<Path>();
         while (!pending.isEmpty()) {
             machine.facts = pending.pop();
             try {
-                machine.run(flow);
-                paths++;
+                paths.add(machine.run(codec));
             } catch (Split split) {
-                if (paths + pending.size() + 2 > MAX_PATHS) throw new Mismatch("Symbolic codec path limit exceeded");
+                if (paths.size() + pending.size() + 2 > MAX_PATHS)
+                    throw new Mismatch("Symbolic codec path limit exceeded");
                 for (boolean flag : new boolean[] {false, true}) {
                     var next = new LinkedHashMap<>(machine.facts);
                     next.put(split.decision, flag);
@@ -73,17 +63,29 @@ public final class SymbolicExecution {
                 }
             }
         }
-        return paths;
+        return new CodecFlow(paths);
     }
 
-    private void run(CodecFlow flow) {
-        values.clear();
+    public Input read(Port port) {
+        var input = new Input(stream.size(), port);
+        stream.add(input);
+        return input;
+    }
+
+    public void write(Port port, Object value) {
+        int position = sequence.size();
+        if (position >= stream.size() || !stream.get(position).shape().equals(port.shape()))
+            throw mismatch("unexpected " + port.shape() + " write at position " + position);
+        sequence.add(new Field(stream.get(position).port(), port));
+        written.add(value);
+    }
+
+    private Path run(java.util.function.Consumer<SymbolicExecution> codec) {
         stream.clear();
+        sequence.clear();
         splitWords.clear();
         written.clear();
-        execute(flow.reader());
-        values.keySet().removeIf(key -> !key.field());
-        execute(flow.writer());
+        codec.accept(this);
         if (written.size() != stream.size())
             throw mismatch("expected " + stream.size() + " writes, got " + written.size());
         for (Input input : stream) {
@@ -98,6 +100,7 @@ public final class SymbolicExecution {
                     && flag.equals(facts.get(new Bit(input, 1)))) continue;
             throw mismatch("expected input " + input.position() + " (" + input.shape() + "), got " + output);
         }
+        return new Path(facts, sequence);
     }
 
     private boolean preservesDecisions(Input input, int number) {
@@ -118,69 +121,21 @@ public final class SymbolicExecution {
         return tested;
     }
 
-    private Mismatch mismatch(String detail) {
+    public Mismatch mismatch(String detail) {
         return new Mismatch("Symbolic wire mismatch: " + detail + " under " + facts);
     }
 
-    private void charge() {
+    public void charge() {
         if (--remaining < 0) throw new Mismatch("Symbolic codec step limit exceeded");
     }
 
-    private void execute(List<Step> steps) {
-        for (var step : steps) {
-            charge();
-            switch (step) {
-                case Dispatch dispatch -> {
-                    Object selector = evaluate(dispatch.selector());
-                    var selected = dispatch.fallback();
-                    for (var arm : dispatch.arms()) {
-                        if (matches(selector, arm.tag())) {
-                            selected = arm.body();
-                            break;
-                        }
-                    }
-                    execute(selected);
-                }
-                case Construct construct -> {
-                    var arguments =
-                            construct.arguments().stream().map(this::evaluate).toList();
-                    for (int i = 0; i < arguments.size(); i++)
-                        values.put(new Variable(construct.fields().get(i), true), arguments.get(i));
-                }
-                case Read read -> {
-                    var input = new Input(stream.size(), read.port().shape());
-                    stream.add(input);
-                    values.put(read.target(), input);
-                }
-                case Assign assign -> values.put(assign.target(), evaluate(assign.value()));
-                case Write write -> {
-                    int position = written.size();
-                    if (position >= stream.size()
-                            || !stream.get(position).shape().equals(write.port().shape()))
-                        throw mismatch("unexpected " + write.port().shape() + " write at position " + position);
-                    written.add(evaluate(write.value()));
-                }
-                case Branch branch -> execute(test(evaluate(branch.condition())) ? branch.yes() : branch.no());
-                case Repeat loop -> {
-                    var index = new Variable(loop.index(), false);
-                    for (int i = 0; i < loop.count(); i++) {
-                        charge();
-                        values.put(index, i);
-                        execute(loop.body());
-                    }
-                    values.remove(index);
-                }
-            }
-        }
-    }
-
-    private boolean test(Object condition) {
+    public boolean test(Object condition) {
         if (condition instanceof Boolean b) return b;
         if (condition instanceof Input input && input.shape().equals("BOOL")) return decide(new Bit(input, 1));
         throw new OutsideSubset();
     }
 
-    private boolean matches(Object selector, int tag) {
+    public boolean matches(Object selector, int tag) {
         if (selector instanceof Integer literal) return literal == tag;
         if (!(selector instanceof Input input)) throw new OutsideSubset();
         return decide(new Tag(input, tag));
@@ -199,51 +154,20 @@ public final class SymbolicExecution {
         throw new Split(question);
     }
 
-    private Object evaluate(Value value) {
-        charge();
-        return switch (value) {
-            case Product product -> {
-                Map<String, Object> parts = new HashMap<>();
-                for (int i = 0; i < product.parts().size(); i++)
-                    parts.put(product.names().get(i), evaluate(product.parts().get(i)));
-                yield parts;
-            }
-            case Member member -> {
-                if (!(evaluate(member.owner()) instanceof Map<?, ?> parts) || !parts.containsKey(member.name()))
-                    throw mismatch("unknown projected member " + member.name());
-                yield parts.get(member.name());
-            }
-            case Variable variable -> {
-                if (!values.containsKey(variable)) throw new OutsideSubset();
-                yield values.get(variable);
-            }
-            case Constant c -> c.value();
-            case Not not -> !test(evaluate(not.value()));
-            case Clamp clamp -> {
-                if (clamp.min().doubleValue() > clamp.max().doubleValue()) throw mismatch("inverted clamp bounds");
-                var raw = evaluate(clamp.value());
-                if (raw instanceof Input input) yield new Converted(input, "clamp");
-                if (raw instanceof Integer number)
-                    yield Math.clamp(
-                            number.longValue(),
-                            clamp.min().intValue(),
-                            clamp.max().intValue());
-                throw new OutsideSubset();
-            }
-            case Cast cast -> {
-                var raw = evaluate(cast.value());
-                if (raw instanceof Input input) {
-                    if (!lossless(input.shape(), cast.type())) yield new Converted(input, cast.type());
-                    yield input;
-                }
-                if (!(raw instanceof Integer number)) yield raw;
-                yield switch (cast.type()) {
-                    case "byte" -> (int) number.byteValue();
-                    case "short" -> (int) number.shortValue();
-                    default -> number;
-                };
-            }
-            case Binary binary -> binary(binary);
+    public Object clamp(Object raw, Number min, Number max) {
+        if (min.doubleValue() > max.doubleValue()) throw mismatch("inverted clamp bounds");
+        if (raw instanceof Input input) return new Converted(input, "clamp");
+        if (raw instanceof Integer n) return Math.clamp(n.longValue(), min.intValue(), max.intValue());
+        throw new OutsideSubset();
+    }
+
+    public Object cast(String type, Object raw) {
+        if (raw instanceof Input input && !lossless(input.shape(), type)) return new Converted(input, type);
+        if (!(raw instanceof Integer number)) return raw;
+        return switch (type) {
+            case "byte" -> (int) number.byteValue();
+            case "short" -> (int) number.shortValue();
+            default -> number;
         };
     }
 
@@ -264,12 +188,7 @@ public final class SymbolicExecution {
         return amount == 0 ? input : new Offset(input, amount);
     }
 
-    private Object binary(Binary expr) {
-        Object left = evaluate(expr.left());
-        Operator op = expr.operator();
-        if (op == Operator.LOGICAL_AND) return test(left) && test(evaluate(expr.right()));
-        if (op == Operator.LOGICAL_OR) return test(left) || test(evaluate(expr.right()));
-        Object right = evaluate(expr.right());
+    public Object binary(Object left, Operator op, Object right) {
         if (right instanceof Integer n) {
             if (op == Operator.ADD || op == Operator.SUB) {
                 int delta = op == Operator.ADD ? n : -n;

@@ -1,7 +1,10 @@
 package org.stackanvil.packetforge.generator.schema;
 
+import com.github.javaparser.ast.expr.Expression;
 import java.util.*;
 import java.util.stream.Collectors;
+import org.stackanvil.packetforge.generator.schema.Schema.Wire;
+import org.stackanvil.packetforge.generator.source.SourceIndex.Unsupported;
 
 /** Structural wire identity. The text form stays compatible with protocol reports. */
 public sealed interface WireShape {
@@ -20,6 +23,8 @@ public sealed interface WireShape {
         NULLABLE,
         EITHER,
         METADATA,
+        PAIR,
+        HOLDER,
         OTHER
     }
 
@@ -91,13 +96,48 @@ public sealed interface WireShape {
                 case "nullable" -> Kind.NULLABLE;
                 case "either" -> Kind.EITHER;
                 case "metadata" -> Kind.METADATA;
-                default -> Kind.OTHER;
+                case "program-pair" -> Kind.PAIR;
+                default -> wrapper.startsWith("holder(") && wrapper.endsWith(")") ? Kind.HOLDER : Kind.OTHER;
             };
         }
 
         public String text() {
             return children.stream().map(WireShape::text).collect(Collectors.joining(",", wrapper + "<", ">"));
         }
+    }
+
+    /** Build the public type and codec from the same ordered operands. A limit affects
+     * the codec only, so report identities stay stable across different bounds. */
+    static Wire container(String wrapper, String max, Wire... operands) {
+        var shape =
+                new Container(wrapper, Arrays.stream(operands).map(Wire::kind).toList());
+        var kind = shape.kind();
+        int arity = kind == Kind.EITHER || kind == Kind.MAP || kind == Kind.PAIR ? 2 : 1;
+        if (operands.length != arity) throw new Unsupported("Wrong operand count for " + wrapper);
+        var types = Arrays.stream(operands).map(w -> w.javaType().boxed()).collect(Collectors.joining(", "));
+        String type = switch (kind) {
+            case OPTIONAL -> "java.util.Optional";
+            case LIST -> "java.util.List";
+            case MAP -> "java.util.Map";
+            case SET -> "java.util.Set";
+            case NULLABLE -> null;
+            case EITHER -> "org.stackanvil.packetforge.commons.Either";
+            case HOLDER -> "org.stackanvil.packetforge.commons.RegistryValue";
+            case PAIR -> "org.stackanvil.packetforge.commons.Pair";
+            default -> throw new Unsupported("Unknown container: " + wrapper);
+        };
+        type = type == null ? types : type + "<" + types + ">";
+        if (kind == Kind.PAIR) return new Wire(type, null, shape);
+        var args = new ArrayList<Expression>();
+        for (var operand : operands) {
+            if (operand.codec() == null) return new Wire(type, null, shape);
+            args.add(operand.codec());
+        }
+        if (kind == Kind.LIST || kind == Kind.SET || kind == Kind.MAP) args.add(CodecAst.number(max));
+        return new Wire(
+                type,
+                CodecAst.factory(kind == Kind.HOLDER ? "registryValue" : wrapper, args.toArray(Expression[]::new)),
+                shape);
     }
 
     static WireShape parse(String text) {

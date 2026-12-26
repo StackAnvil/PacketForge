@@ -80,15 +80,10 @@ final class ProgramLowerer {
         try {
             new MinecraftJavaAdapter(context, types, input, false).prepare(decode);
             new MinecraftJavaAdapter(context, types, output, true).prepare(encode);
-            new FlowAnalyzer(List.copyOf(context.fields.keySet()), context.bindings).verify(decode, encode);
-            if (context.bindings.operations.isEmpty()) throw new Unsupported("No wire operations");
+            var flow = new FlowAnalyzer(List.copyOf(context.fields.keySet()), context.bindings).layout(decode, encode);
             var layout = layout();
             if (constructorMode) finishConstructor(decode, layout);
-            var program = new Program(
-                    decode,
-                    encode,
-                    List.copyOf(context.bindings.operations),
-                    List.copyOf(context.bindings.helpers.values()));
+            var program = context.bindings.emit(flow, decode, encode, null);
             return ModelLayout.program(layout, program);
         } catch (SymbolicExecution.OutsideSubset problem) {
             throw new Unsupported("Cannot verify serialization flow for " + context.source.name());

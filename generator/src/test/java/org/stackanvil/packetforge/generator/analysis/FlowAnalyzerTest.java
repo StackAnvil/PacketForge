@@ -8,8 +8,10 @@ import java.nio.file.Path;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.stackanvil.packetforge.generator.flow.CodecFlow;
 import org.stackanvil.packetforge.generator.flow.SymbolicExecution;
 import org.stackanvil.packetforge.generator.schema.Schema;
+import org.stackanvil.packetforge.generator.source.JavaAst;
 import org.stackanvil.packetforge.generator.source.SourceIndex;
 
 class FlowAnalyzerTest {
@@ -46,7 +48,29 @@ class FlowAnalyzerTest {
                 JavaFlowEmitter.Transfer.of(read.clone()).orElseThrow().port().shape());
         var unrelated = StaticJavaParser.parseExpression(read.toString()).asMethodCallExpr();
         assertTrue(JavaFlowEmitter.Transfer.of(unrelated).isEmpty());
-        assertEquals(StaticJavaParser.parseExpression("WireCodecs.UNSIGNED_BYTE.decode(input)"), read);
+        var body = JavaAst.block(JavaAst.expressionStatement(read));
+        assertThrows(SourceIndex.Unsupported.class, () -> emitter.emit(new CodecFlow(List.of()), body, body, null));
+        assertEquals(
+                StaticJavaParser.parseBlock("{WireCodecs.UNSIGNED_BYTE.decode(input);}"),
+                JavaFlowEmitter.preview(body));
+    }
+
+    @Test
+    void refusesToEmitAnUnvisitedTransferEvenWhenItsShapeMatches() {
+        var emitter = new JavaFlowEmitter();
+        var wire = BufferOperations.scalar("Int");
+        var skipped = StaticJavaParser.parseStatement("if(false) {}").asIfStmt();
+        skipped.setThenStmt(JavaAst.block(JavaAst.localStatement("int", "ignored", emitter.read(wire, "input"))));
+        var reader = JavaAst.block(
+                JavaAst.localStatement("int", "n", emitter.read(wire, "input")),
+                skipped,
+                JavaAst.returnValue(JavaAst.object("Sample", JavaAst.name("n"))));
+        var writer = JavaAst.block(JavaAst.expressionStatement(
+                emitter.write(wire, "output", StaticJavaParser.parseExpression("value.n()"))));
+        var plan = new FlowAnalyzer(List.of("n"), emitter).layout(reader, writer);
+        assertEquals(1, plan.paths().getFirst().sequence().size());
+        var error = assertThrows(SourceIndex.Unsupported.class, () -> emitter.emit(plan, reader, writer, null));
+        assertTrue(error.getMessage().contains("Unverified transfer"));
     }
 
     @Test
@@ -223,7 +247,14 @@ class FlowAnalyzerTest {
 
     private static void check(List<String> fields, String reader, String writer) {
         new FlowAnalyzer(fields, new JavaFlowEmitter())
-                .verify(StaticJavaParser.parseBlock(reader), StaticJavaParser.parseBlock(writer));
+                .layout(StaticJavaParser.parseBlock(reader), StaticJavaParser.parseBlock(writer));
+    }
+
+    @Test
+    void enforcesLoopBudgetEvenWithoutTransfers() {
+        var reader = "{for(int i=0;i<2147483647;i++) {}}";
+        var failure = assertThrows(SourceIndex.InvalidLayout.class, () -> check(List.of(), reader, "{}"));
+        assertTrue(failure.getMessage().contains("step limit"));
     }
 
     @Test

@@ -242,13 +242,17 @@ Use `$$body: {}` in a statement pattern to capture a complete branch or loop bod
 
 Use `AstPattern.first` for alternatives and `suffix` for a trailing statement sequence. Use `refine` to match a captured expression with the same bindings. For example, `QueryPayloadFallback` checks that the lower bound, upper bound and skip call use the same length variable.
 
-`ProgramLowerer` uses `MinecraftJavaAdapter` to resolve game types and bind buffer operations to codecs. `FlowAnalyzer` follows nested reads, helper arguments, optional values and constructor projections in evaluation order. It builds a `CodecFlow` with ordered read and write operations. The generator keeps the Java blocks for emission after symbolic verification.
+`BufferOperations` registers buffer methods by their full names. For example, `readList` pairs with `writeCollection`. Bounded operations share their defaults and limits with `CodecRules`. The same `WireShape.container` call builds the Java type, codec and report identity from the ordered operands. A size limit changes the codec only.
+
+`ProgramLowerer` uses `MinecraftJavaAdapter` to resolve game types and identify buffer operations. `FlowAnalyzer` follows the supported Java expressions in evaluation order. Each path in `CodecFlow` records the conditions for that path and pairs each read with its write. A helper call has its own local variables. Only decoded packet fields pass from the reader to the writer.
 
 `SymbolicExecution` gives each read a unique position. It follows decoded fields into the writer and checks the order, count, wire shape and origin of each write. It branches on boolean values, bit tests and integer or enum tags. When a writer rebuilds a packed word, the executor checks the tested flags and any shifted payload. Unused flag bits can change.
 
 `SequenceFlow` checks both sides of fixed byte arrays, counted packed arrays and lists with a continuation bit. It matches the complete loops, including the count, field projections, masks and element codecs. The executor then treats the sequence as one transfer, independent of its runtime length.
 
-`JavaFlowEmitter` attaches a `Transfer` to each codec call. The transfer records the physical wire operation and its direction. `SequenceFlow` matches loops in the same Java blocks. The operation stays attached when JavaParser copies the call. A matching method name alone cannot identify a transfer. The analyzer keeps Java syntax for control flow, helpers, casts and allocation guards. The verifier checks where a narrowed or clamped value came from. It does not prove that every value survives a round trip unchanged.
+`JavaFlowEmitter` assigns each transfer a unique site number. JavaParser preserves the number when it copies a call. The emitter uses the paired sites to render both directions. It rejects any transfer that no verified path covers. Loop patterns use a separate copy to compare the element codecs before verification.
+
+The original Java blocks supply control flow, helpers, casts and allocation guards. The verifier checks the origin of narrowed and clamped values. It cannot prove that every value survives a round trip unchanged.
 
 The executor allows up to 256 paths and 65,536 evaluation steps per codec, including replay. A mismatch or exhausted budget stops extraction with a diagnostic. An unsupported operation cannot produce an imperative codec. Independent linear projections can still recover physical fields when the source has matching, unconditional read and write sequences.
 

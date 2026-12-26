@@ -98,12 +98,12 @@ record ActionSetAnalyzer(Analyzer analyzer) {
                 JavaAst.expressionStatement(bindings.write(mask, "output", actions)),
                 JavaAst.expressionStatement(
                         bindings.write(entryCodec, "output", JavaAst.call(JavaAst.name("value"), "entries"))));
-        new FlowAnalyzer(List.of("actions", "entries"), bindings).verify(decoder, encoder);
+        var flow = new FlowAnalyzer(List.of("actions", "entries"), bindings).layout(decoder, encoder);
         return ModelLayout.program(
                 List.of(
                         new Field("actions", "EnumSet<" + enumName + ">", mask, mask),
                         new Field("entries", "List<" + source.name() + ".Entry>", list, list)),
-                new Program(decoder, encoder, List.of(mask.shape(), "UUID_CODEC", implementation.shape()), List.of()));
+                bindings.emit(flow, decoder, encoder, List.of(mask.shape(), "UUID_CODEC", implementation.shape())));
     }
 
     private Shape inspect(CodecMethods methods, SourceIndex.Source source) {

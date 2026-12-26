@@ -9,75 +9,98 @@ import org.junit.jupiter.api.Test;
 class SymbolicExecutionTest {
     private static final Port BOOL = new Port("BOOL");
     private static final Port INT = new Port("INT");
-    private static final Variable FLAG = new Variable("flag", true);
-    private static final Variable NUMBER = new Variable("number", true);
-    private static final Read FLAG_READ = new Read(FLAG, BOOL);
-    private static final Read NUMBER_READ = new Read(NUMBER, INT);
-    private static final Write NUMBER_WRITE = new Write(INT, NUMBER);
 
     @Test
     void exploresOnlyFeasiblePathsAndKeepsValuesAcrossLocalAliases() {
-        var alias = new Variable("local", false);
-        var flow = new CodecFlow(
-                List.of(FLAG_READ, new Branch(FLAG, List.of(NUMBER_READ), List.of())),
-                List.of(
-                        new Assign(alias, FLAG),
-                        new Write(BOOL, alias),
-                        new Branch(new Not(alias), List.of(), List.of(NUMBER_WRITE))));
-        assertEquals(2, SymbolicExecution.verify(flow));
+        var layout = SymbolicExecution.trace(wire -> {
+            var flag = wire.read(BOOL);
+            Object number = wire.test(flag) ? wire.read(INT) : null;
+            var alias = flag;
+            wire.write(BOOL, alias);
+            if (wire.test(alias)) wire.write(INT, number);
+        });
+        assertEquals(2, layout.paths().size());
+        for (var path : layout.paths()) {
+            assertEquals(1, path.when().size());
+            boolean present = path.when().get(new Bit(new Input(0, BOOL), 1));
+            assertEquals(
+                    present ? List.of(new Field(BOOL, BOOL), new Field(INT, INT)) : List.of(new Field(BOOL, BOOL)),
+                    path.sequence());
+        }
     }
 
     @Test
     void countsLoopIterationsAndRejectsAnOmittedWrite() {
-        var loop = new Repeat("i", 3, List.of(new Assign(NUMBER, new Variable("i", false))));
-        var flow = new CodecFlow(
-                List.of(
-                        FLAG_READ,
-                        loop,
-                        new Branch(new Binary(Operator.EQ, NUMBER, new Constant(2)), List.of(NUMBER_READ), List.of())),
-                List.of(new Write(BOOL, FLAG), NUMBER_WRITE));
-        assertEquals(1, SymbolicExecution.verify(flow));
         assertThrows(
                 SymbolicExecution.Mismatch.class,
-                () -> SymbolicExecution.verify(new CodecFlow(flow.reader(), List.of(new Write(BOOL, FLAG)))));
+                () -> SymbolicExecution.trace(wire -> {
+                    var numbers = java.util.stream.IntStream.range(0, 3)
+                            .mapToObj(i -> wire.read(INT))
+                            .toList();
+                    wire.write(INT, numbers.getFirst());
+                    wire.write(INT, numbers.get(1));
+                }));
     }
 
     @Test
     void boundsWorkEvenForAnEmptyLoop() {
-        var flow = new CodecFlow(List.of(new Repeat("i", Integer.MAX_VALUE, List.of())), List.of());
-        assertThrows(SymbolicExecution.Mismatch.class, () -> SymbolicExecution.verify(flow));
+        assertThrows(
+                SymbolicExecution.Mismatch.class,
+                () -> SymbolicExecution.trace(wire -> {
+                    for (int i = 0; i < Integer.MAX_VALUE; i++) wire.charge();
+                }));
     }
 
     @Test
     void boundsIndependentDecisions() {
-        var reads = new java.util.ArrayList<Step>();
-        var writes = new java.util.ArrayList<Step>();
-        for (int i = 0; i < 9; i++) {
-            var flag = new Variable("flag" + i, true);
-            reads.add(new Read(flag, BOOL));
-            reads.add(new Branch(flag, List.of(), List.of()));
-            writes.add(new Write(BOOL, flag));
-        }
-        var flow = new CodecFlow(reads, writes);
-        var error = assertThrows(SymbolicExecution.Mismatch.class, () -> SymbolicExecution.verify(flow));
+        var error = assertThrows(
+                SymbolicExecution.Mismatch.class,
+                () -> SymbolicExecution.trace(wire -> {
+                    for (int i = 0; i < 9; i++) {
+                        var flag = wire.read(BOOL);
+                        wire.test(flag);
+                        wire.write(BOOL, flag);
+                    }
+                }));
         assertTrue(error.getMessage().contains("limit"), error::getMessage);
     }
 
     @Test
     void conversionsPreserveOriginButCannotJustifyAnUnchangedBranch() {
-        for (Value value : List.of(new Cast("byte", NUMBER), new Clamp(NUMBER, 0, 10))) {
-            var read = List.<Step>of(NUMBER_READ, new Assign(NUMBER, value));
-            SymbolicExecution.verify(new CodecFlow(read, List.of(NUMBER_WRITE)));
-            var branch = new Branch(new Binary(Operator.EQ, NUMBER, new Constant(0)), List.of(), List.of());
-            assertThrows(
-                    SymbolicExecution.OutsideSubset.class,
-                    () -> SymbolicExecution.verify(new CodecFlow(read, List.of(branch, NUMBER_WRITE))));
+        for (boolean cast : List.of(false, true)) {
+            for (boolean branch : List.of(false, true)) {
+                Runnable run = () -> SymbolicExecution.trace(wire -> {
+                    var input = wire.read(INT);
+                    var value = cast ? wire.cast("byte", input) : wire.clamp(input, 0, 10);
+                    if (branch) wire.binary(value, Operator.EQ, 0);
+                    wire.write(INT, value);
+                });
+                if (branch) assertThrows(SymbolicExecution.OutsideSubset.class, run::run);
+                else run.run();
+            }
         }
     }
 
     @Test
     void rejectsInvertedClampBounds() {
-        var flow = new CodecFlow(List.of(NUMBER_READ), List.of(new Write(INT, new Clamp(NUMBER, 10, 0))));
-        assertThrows(SymbolicExecution.Mismatch.class, () -> SymbolicExecution.verify(flow));
+        assertThrows(
+                SymbolicExecution.Mismatch.class,
+                () -> SymbolicExecution.trace(wire -> wire.write(INT, wire.clamp(wire.read(INT), 10, 0))));
+    }
+
+    @Test
+    void preservesDistinctSitesForTheSamePhysicalType() {
+        var first = new Port("INT", 0);
+        var second = new Port("INT", 1);
+        var writer = new Port("INT", 2);
+        var layout = SymbolicExecution.trace(wire -> {
+            var flag = wire.read(BOOL);
+            var n = wire.read(wire.test(flag) ? first : second);
+            wire.write(BOOL, flag);
+            wire.write(writer, n);
+        });
+        assertEquals(
+                java.util.Set.of(new Field(first, writer), new Field(second, writer)),
+                layout.paths().stream().map(p -> p.sequence().getLast()).collect(java.util.stream.Collectors.toSet()));
     }
 }

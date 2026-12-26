@@ -7,6 +7,7 @@ import com.github.javaparser.ast.stmt.*;
 import java.util.*;
 import org.stackanvil.packetforge.generator.flow.CodecFlow;
 import org.stackanvil.packetforge.generator.flow.SymbolicExecution;
+import org.stackanvil.packetforge.generator.source.AstPattern;
 import org.stackanvil.packetforge.generator.source.JavaAst;
 import org.stackanvil.packetforge.generator.source.SourceIndex;
 import org.stackanvil.packetforge.generator.source.SourceIndex.Unsupported;
@@ -14,20 +15,30 @@ import org.stackanvil.packetforge.generator.source.SourceIndex.Unsupported;
 /** Lower statements in evaluation order. Only sequence rules need to inspect both loop bodies together. */
 final class FlowAnalyzer {
     private final List<String> fields;
+    private final Map<String, String> fieldNames = new HashMap<>();
     private final JavaFlowEmitter bindings;
-    private int sequence;
 
     FlowAnalyzer(List<String> fields, JavaFlowEmitter bindings) {
         this.bindings = bindings;
         this.fields = fields;
+        fields.forEach(name -> fieldNames.put(ImperativeContext.local(name), name));
     }
 
-    void verify(BlockStmt reader, BlockStmt writer) {
+    CodecFlow layout(BlockStmt reader, BlockStmt writer) {
         var summary = SequenceFlow.match(reader, writer, fields);
-        var input = new Body(false).analyze(reader, summary);
-        var output = new Body(true).analyze(writer, summary);
+        int reads = summary.map(SequenceFlow.Summary::readerPrefix)
+                .orElse(reader.getStatements().size());
+        int writes = summary.map(SequenceFlow.Summary::writerPrefix)
+                .orElse(writer.getStatements().size());
         try {
-            SymbolicExecution.verify(new CodecFlow(input, output));
+            var tail = summary.map(s -> new Field(s.port(reader, reads), s.port(writer, writes)));
+            return SymbolicExecution.trace(wire -> {
+                var packet = new HashMap<String, Object>();
+                new Body(wire, packet, "input", false).run(reader, reads);
+                var last = tail.map(pair -> wire.read(pair.reader()));
+                new Body(wire, packet, "output", true).run(writer, writes);
+                tail.ifPresent(pair -> wire.write(pair.writer(), last.orElseThrow()));
+            });
         } catch (SymbolicExecution.Mismatch failure) {
             throw new SourceIndex.InvalidLayout(failure);
         }
@@ -37,136 +48,95 @@ final class FlowAnalyzer {
         return new Unsupported("Unmodeled serialization expression: " + node);
     }
 
+    /** Locals live for one call. Only decoded packet fields cross into the writer. */
     private final class Body {
+        final SymbolicExecution wire;
+        final Map<String, Object> packet;
+        final Map<String, Object> locals = new HashMap<>();
+        final Set<String> arguments = new HashSet<>(), active = new HashSet<>();
         final boolean writing;
-        final List<Step> effects = new ArrayList<>();
-        final Map<String, Value> arguments = new HashMap<>();
-        final Set<String> active = new HashSet<>();
-        String prefix = "";
         String buffer;
 
-        Body(boolean writing) {
+        Body(SymbolicExecution wire, Map<String, Object> packet, String buffer, boolean writing) {
+            this.wire = wire;
+            this.packet = packet;
             this.writing = writing;
-            buffer = writing ? "output" : "input";
+            this.buffer = buffer;
         }
 
-        Body(Body parent) {
-            this(parent.writing);
-            arguments.putAll(parent.arguments);
-            active.addAll(parent.active);
-            prefix = parent.prefix;
-            buffer = parent.buffer;
-        }
-
-        List<Step> analyze(BlockStmt body, Optional<SequenceFlow.Summary> summary) {
-            var statements = body.getStatements();
-            int prefixLength = summary.map(s -> writing ? s.writerPrefix() : s.readerPrefix())
-                    .orElse(statements.size());
-
-            for (var statement : statements.subList(0, prefixLength)) {
+        void run(BlockStmt block, int count) {
+            for (var statement : block.getStatements().subList(0, count)) {
                 if (!writing
                         && statement instanceof ReturnStmt result
-                        && statement == body.getStatement(statements.size() - 1))
-                    construct(result.getExpression().orElseThrow(() -> unknown(statement)));
+                        && statement == block.getStatements().getLast().orElseThrow())
+                    construct(result.getExpression().orElseThrow(() -> unknown(result)));
                 else step(statement);
             }
-            summary.ifPresent(sequence -> {
-                var aggregate = new Variable(String.join(",", sequence.fields()), true);
-                Step transfer = writing ? new Write(sequence.port(), aggregate) : new Read(aggregate, sequence.port());
-                effects.add(transfer);
-            });
-            return effects;
-        }
-
-        List<Step> steps(Statement statement) {
-            if (statement instanceof BlockStmt block) {
-                for (var stmt : block.getStatements()) step(stmt);
-            } else step(statement);
-            return effects;
-        }
-
-        Variable local(String name) {
-            for (String field : fields)
-                if (ImperativeContext.local(field).equals(name)) return new Variable(field, true);
-            return new Variable(prefix + name, false);
-        }
-
-        Variable temp() {
-            return new Variable("#" + sequence++, false);
-        }
-
-        void assign(Variable target, Value value) {
-            effects.add(new Assign(target, value));
-        }
-
-        Variable read(Port port) {
-            if (writing) throw unknown(port);
-            var target = temp();
-            effects.add(new Read(target, port));
-            return target;
-        }
-
-        // Arrow cases have no fall-through and evaluate the selector exactly once.
-        private Dispatch dispatch(SwitchStmt selection) {
-            if (!(value(selection.getSelector()) instanceof Variable selector))
-                throw new Unsupported("Unsupported loop or switch");
-            List<Arm> arms = new ArrayList<>();
-            List<Step> fallback = List.of();
-            for (var entry : selection.getEntries()) {
-                if (entry.getType() == SwitchEntry.Type.STATEMENT_GROUP
-                        || entry.getStatements().size() != 1
-                        || entry.getGuard().isPresent()) throw new Unsupported("Unsupported loop or switch");
-                var body = new Body(this).steps(entry.getStatement(0));
-                if (entry.getLabels().isEmpty()) fallback = body;
-                else if (entry.getLabels().size() == 1 && entry.getLabels().get(0) instanceof IntegerLiteralExpr tag)
-                    arms.add(new Arm(tag.asNumber().intValue(), body));
-                else throw new Unsupported("Unsupported loop or switch");
-            }
-            return new Dispatch(selector, arms, fallback);
-        }
-
-        // Only canonical counted loops can be unrolled without loading or running source code.
-        private Repeat repeat(ForStmt loop) {
-            var match = SequenceFlow.counted(loop).orElseThrow(() -> new Unsupported("Unsupported loop or switch"));
-            var size = match.expression("limit", IntegerLiteralExpr.class)
-                    .orElseThrow(() -> new Unsupported("Unsupported loop or switch"));
-            return new Repeat(match.name("i"), size.asNumber().intValue(), new Body(this).steps(loop.getBody()));
         }
 
         void step(Statement statement) {
+            wire.charge();
             switch (statement) {
-                case SwitchStmt selection -> effects.add(dispatch(selection));
-                case ForStmt loop -> effects.add(repeat(loop));
-                case IfStmt branch ->
-                    effects.add(new Branch(
-                            value(branch.getCondition()),
-                            new Body(this).steps(branch.getThenStmt()),
-                            branch.getElseStmt()
-                                    .map(s -> new Body(this).steps(s))
-                                    .orElse(List.of())));
+                case BlockStmt block -> block.getStatements().forEach(this::step);
+                case SwitchStmt selection -> dispatch(selection);
+                case ForStmt loop -> repeat(loop);
+                case IfStmt branch -> {
+                    if (wire.test(value(branch.getCondition()))) step(branch.getThenStmt());
+                    else branch.getElseStmt().ifPresent(this::step);
+                }
                 case ExpressionStmt stmt -> evaluate(stmt.getExpression());
                 default -> throw unknown(statement);
             }
         }
 
+        void dispatch(SwitchStmt selection) {
+            var selector = value(selection.getSelector());
+            Statement fallback = null, selected = null;
+            for (var entry : selection.getEntries()) {
+                if (entry.getType() == SwitchEntry.Type.STATEMENT_GROUP
+                        || entry.getStatements().size() != 1
+                        || entry.getGuard().isPresent()) throw unknown(entry);
+                if (entry.getLabels().isEmpty()) fallback = entry.getStatement(0);
+                else if (entry.getLabels().size() == 1 && entry.getLabels().get(0) instanceof IntegerLiteralExpr tag) {
+                    if (selected == null
+                            && wire.matches(selector, tag.asNumber().intValue())) selected = entry.getStatement(0);
+                } else throw unknown(entry);
+            }
+            if (selected != null) step(selected);
+            else if (fallback != null) step(fallback);
+        }
+
+        void repeat(ForStmt loop) {
+            var match = SequenceFlow.counted(loop).orElseThrow(() -> unknown(loop));
+            int count = match.expression("limit", IntegerLiteralExpr.class)
+                    .orElseThrow(() -> unknown(loop))
+                    .asNumber()
+                    .intValue();
+            String index = match.name("i");
+            for (int i = 0; i < count; i++) {
+                locals.put(index, i);
+                step(loop.getBody());
+            }
+            locals.remove(index);
+        }
+
         void evaluate(Expression expression) {
             switch (expression) {
                 case VariableDeclarationExpr declaration -> {
-                    for (var variable : declaration.getVariables()) {
-                        var target = local(variable.getNameAsString());
-                        variable.getInitializer().ifPresent(init -> assign(target, value(init)));
-                    }
+                    for (var local : declaration.getVariables())
+                        local.getInitializer().ifPresent(init -> locals.put(local.getNameAsString(), value(init)));
                 }
                 case AssignExpr assignment
                 when assignment.getTarget() instanceof NameExpr name -> {
-                    if (arguments.containsKey(name.getNameAsString())) throw unknown(assignment);
-                    var target = local(name.getNameAsString());
-                    var rhs = value(assignment.getValue());
-                    switch (assignment.getOperator()) {
-                        case ASSIGN -> assign(target, rhs);
-                        case BINARY_OR -> assign(target, new Binary(Operator.OR, target, rhs));
+                    String target = name.getNameAsString();
+                    if (arguments.contains(target)) throw unknown(assignment);
+                    var result = switch (assignment.getOperator()) {
+                        case ASSIGN -> value(assignment.getValue());
+                        case BINARY_OR -> wire.binary(value(name), Operator.OR, value(assignment.getValue()));
                         default -> throw unknown(assignment);
-                    }
+                    };
+                    if (fieldNames.containsKey(target)) packet.put(fieldNames.get(target), result);
+                    else locals.put(target, result);
                 }
                 case MethodCallExpr call -> procedure(call);
                 default -> throw unknown(expression);
@@ -174,17 +144,27 @@ final class FlowAnalyzer {
         }
 
         void construct(Expression expression) {
-            if (expression instanceof ConditionalExpr choice) {
-                var yes = new Body(this);
-                var no = new Body(this);
-                yes.construct(choice.getThenExpr());
-                no.construct(choice.getElseExpr());
-                effects.add(new Branch(value(choice.getCondition()), yes.effects, no.effects));
-            } else if (expression instanceof ObjectCreationExpr object
-                    && object.getArguments().size() == fields.size()) {
-                effects.add(new Construct(
-                        fields, object.getArguments().stream().map(this::value).toList()));
-            } else throw unknown(expression);
+            if (expression instanceof ConditionalExpr c) construct(choose(c));
+            else if (expression instanceof ObjectCreationExpr object
+                    && object.getArguments().size() == fields.size()) packet.putAll(product(fields, object));
+            else throw unknown(expression);
+        }
+
+        Expression choose(ConditionalExpr c) {
+            return wire.test(value(c.getCondition())) ? c.getThenExpr() : c.getElseExpr();
+        }
+
+        Map<String, Object> product(List<String> names, ObjectCreationExpr object) {
+            if (names == null || names.size() != object.getArguments().size()) throw unknown(object);
+            Map<String, Object> result = new HashMap<>();
+            for (int i = 0; i < names.size(); i++) result.put(names.get(i), value(object.getArgument(i)));
+            return result;
+        }
+
+        Object member(Object owner, String name) {
+            if (!(owner instanceof Map<?, ?> parts) || !parts.containsKey(name))
+                throw wire.mismatch("unknown projected member " + name);
+            return parts.get(name);
         }
 
         boolean usesBuffer(MethodCallExpr call) {
@@ -198,7 +178,7 @@ final class FlowAnalyzer {
             if (op != null) {
                 if (!writing || !op.writing() || !usesBuffer(call)) throw unknown(call);
                 var argument = value(call.getArgument(1));
-                effects.add(new Write(op.port(), op.movement() ? new Member(argument, "payload") : argument));
+                wire.write(op.port(), op.movement() ? member(argument, "payload") : argument);
                 return;
             }
             if (scope == null && bindings.helpers.containsKey(method)) {
@@ -206,116 +186,109 @@ final class FlowAnalyzer {
                 return;
             }
             if (writing
-                    && method.equals("ifPresent")
+                    && AstPattern.calls(call, "ifPresent", 1)
                     && scope instanceof MethodCallExpr map
-                    && map.getNameAsString().equals("map")
+                    && AstPattern.calls(map, "map", 1)
+                    && map.getScope().isPresent()
                     && map.getArgument(0) instanceof LambdaExpr mapper
-                    && call.getArgument(0) instanceof LambdaExpr consumer) {
-                Value optional = value(map.getScope().orElseThrow());
-                var present = new Body(this);
-                present.arguments.put(mapper.getParameter(0).getNameAsString(), optional);
-                present.arguments.put(
-                        consumer.getParameter(0).getNameAsString(),
-                        present.value(mapper.getExpressionBody().orElseThrow()));
-                effects.add(new Branch(present(optional), present.steps(consumer.getBody()), List.of()));
+                    && mapper.getParameters().size() == 1
+                    && mapper.getExpressionBody().isPresent()
+                    && call.getArgument(0) instanceof LambdaExpr consumer
+                    && consumer.getParameters().size() == 1) {
+                var optional = value(map.getScope().orElseThrow());
+                if (present(optional)) {
+                    var child = new Body(wire, packet, buffer, writing);
+                    child.locals.putAll(locals);
+                    child.active.addAll(active);
+                    child.arguments.addAll(arguments);
+                    child.parameter(mapper.getParameter(0).getNameAsString(), optional);
+                    child.parameter(
+                            consumer.getParameter(0).getNameAsString(),
+                            child.value(mapper.getExpressionBody().orElseThrow()));
+                    child.step(consumer.getBody());
+                }
                 return;
             }
             throw unknown(call);
         }
 
-        Value present(Value v) {
-            return new Binary(Operator.NE, v, new Constant(null));
+        boolean present(Object v) {
+            return wire.test(wire.binary(v, Operator.NE, null));
         }
 
-        Value value(Expression expression) {
+        Object value(Expression expression) {
+            wire.charge();
             return switch (expression) {
-                case NameExpr n -> arguments.getOrDefault(n.getNameAsString(), local(n.getNameAsString()));
+                case NameExpr n -> {
+                    String name = n.getNameAsString();
+                    if (fieldNames.containsKey(name)) yield member(packet, fieldNames.get(name));
+                    if (!locals.containsKey(name)) throw new SymbolicExecution.OutsideSubset();
+                    yield locals.get(name);
+                }
                 case EnclosedExpr e -> value(e.getInner());
-                case CastExpr cast -> new Cast(cast.getTypeAsString(), value(cast.getExpression()));
-                case BooleanLiteralExpr b -> new Constant(b.getValue());
-                case IntegerLiteralExpr i -> new Constant(i.asNumber().intValue());
-                case NullLiteralExpr ignored -> new Constant(null);
+                case CastExpr cast -> wire.cast(cast.getTypeAsString(), value(cast.getExpression()));
+                case BooleanLiteralExpr b -> b.getValue();
+                case IntegerLiteralExpr i -> i.asNumber().intValue();
+                case NullLiteralExpr ignored -> null;
                 case UnaryExpr u
                 when u.getOperator() == UnaryExpr.Operator.MINUS && u.getExpression() instanceof IntegerLiteralExpr i ->
-                    new Constant(-i.asNumber().intValue());
+                    -i.asNumber().intValue();
                 case UnaryExpr u
-                when u.getOperator() == UnaryExpr.Operator.LOGICAL_COMPLEMENT -> new Not(value(u.getExpression()));
-                case FieldAccessExpr f -> new Constant(f.toString());
-                case BinaryExpr b -> binary(b);
-                case ConditionalExpr c -> choice(c);
+                when u.getOperator() == UnaryExpr.Operator.LOGICAL_COMPLEMENT -> !wire.test(value(u.getExpression()));
+                case FieldAccessExpr f -> f.toString();
+                case BinaryExpr b -> {
+                    var op = ConstantEvaluator.operator(b.getOperator());
+                    var left = value(b.getLeft());
+                    yield switch (op) {
+                        case LOGICAL_AND -> wire.test(left) && wire.test(value(b.getRight()));
+                        case LOGICAL_OR -> wire.test(left) || wire.test(value(b.getRight()));
+                        default -> wire.binary(left, op, value(b.getRight()));
+                    };
+                }
+                case ConditionalExpr c -> value(choose(c));
                 case MethodCallExpr call -> call(call);
-                case ObjectCreationExpr object -> product(object);
+                case ObjectCreationExpr object -> product(bindings.components.get(object.getTypeAsString()), object);
                 default -> throw unknown(expression);
             };
         }
 
-        // The right operand can call a helper or consume input. Evaluate its effects
-        // only on the path where Java would evaluate the expression.
-        Value binary(BinaryExpr expression) {
-            Operator op = ConstantEvaluator.operator(expression.getOperator());
-            Value left = value(expression.getLeft());
-            if (op != Operator.LOGICAL_AND && op != Operator.LOGICAL_OR)
-                return new Binary(op, left, value(expression.getRight()));
-            var rhs = new Body(this);
-            Value right = rhs.value(expression.getRight());
-            if (rhs.effects.isEmpty()) return new Binary(op, left, right);
-            var result = temp();
-            rhs.assign(result, right);
-            boolean or = op == Operator.LOGICAL_OR;
-            var skip = List.<Step>of(new Assign(result, new Constant(or)));
-            effects.add(new Branch(left, or ? skip : rhs.effects, or ? rhs.effects : skip));
-            return result;
-        }
-
-        Value choice(ConditionalExpr c) {
-            var result = temp();
-            var yes = new Body(this);
-            var no = new Body(this);
-            yes.assign(result, yes.value(c.getThenExpr()));
-            no.assign(result, no.value(c.getElseExpr()));
-            effects.add(new Branch(value(c.getCondition()), yes.effects, no.effects));
-            return result;
-        }
-
-        Value product(ObjectCreationExpr object) {
-            var names = bindings.components.get(object.getTypeAsString());
-            if (names == null) throw unknown(object);
-            if (names.size() != object.getArguments().size()) throw unknown(object);
-            return new Product(
-                    names, object.getArguments().stream().map(this::value).toList());
-        }
-
-        Value call(MethodCallExpr call) {
+        Object call(MethodCallExpr call) {
             var method = call.getNameAsString();
             var scope = call.getScope().orElse(null);
             var op = JavaFlowEmitter.Transfer.of(call).orElse(null);
             if (op != null) {
-                if (op.writing() || !usesBuffer(call)) throw unknown(call);
-                if (!op.movement()) return read(op.port());
+                if (writing || op.writing() || !usesBuffer(call)) throw unknown(call);
+                if (!op.movement()) return wire.read(op.port());
                 var count = value(call.getArgument(1));
-                return new Product(List.of("stepCount", "payload"), List.of(count, read(op.port())));
+                return Map.of("stepCount", count, "payload", wire.read(op.port()));
             }
             if (scope == null && bindings.helpers.containsKey(method)) return helper(call);
             if (scope == null) throw unknown(call);
             if (writing
                     && scope.equals(JavaAst.name("value"))
                     && fields.contains(method)
-                    && call.getArguments().isEmpty()) return new Variable(method, true);
-            if (method.equals("clamp")
-                    && scope.equals(JavaAst.name("Math"))
-                    && call.getArguments().size() == 3)
-                return new Clamp(value(call.getArgument(0)), bound(call.getArgument(1)), bound(call.getArgument(2)));
-            if (method.equals("empty") && call.getArguments().isEmpty()) return new Constant(null);
-            if (method.equals("of") && call.getArguments().isEmpty()) return new Constant(List.of());
-            if (method.equals("of")
-                    && call.getArguments().size() == 1
-                    && scope.toString().equals("java.util.Optional")) return value(call.getArgument(0));
-            if (method.equals("orElseThrow")) return value(scope);
-            if (method.equals("isPresent")) return present(value(scope));
+                    && call.getArguments().isEmpty()) return member(packet, method);
+            if (AstPattern.calls(call, "clamp", 3) && scope.equals(JavaAst.name("Math")))
+                return wire.clamp(value(call.getArgument(0)), bound(call.getArgument(1)), bound(call.getArgument(2)));
+            if (AstPattern.calls(call, "empty", 0) && scope.toString().equals("net.kyori.adventure.text.Component"))
+                return call;
+            if (AstPattern.calls(call, "empty", 0)
+                    && Set.of("Optional", "java.util.Optional").contains(scope.toString())) return null;
+            if (AstPattern.calls(call, "of", 0)
+                    && Set.of("List", "java.util.List").contains(scope.toString())) return List.of();
+            if (AstPattern.calls(call, "of", 1) && scope.toString().equals("java.util.Optional"))
+                return value(call.getArgument(0));
+            if (AstPattern.calls(call, "orElseThrow", 0)
+                    || AstPattern.calls(call, "orElseThrow", 1)
+                            && call.getArgument(0) instanceof LambdaExpr fallback
+                            && fallback.getParameters().isEmpty()
+                            && fallback.getExpressionBody().orElse(null) instanceof ObjectCreationExpr)
+                return value(scope);
+            if (AstPattern.calls(call, "isPresent", 0)) return present(value(scope));
             if (call.getArguments().isEmpty()
                     && (scope instanceof MethodCallExpr
-                            || scope instanceof NameExpr name && arguments.containsKey(name.getNameAsString())))
-                return new Member(value(scope), method);
+                            || scope instanceof NameExpr name && arguments.contains(name.getNameAsString())))
+                return member(value(scope), method);
             throw unknown(call);
         }
 
@@ -329,37 +302,37 @@ final class FlowAnalyzer {
             throw unknown(value);
         }
 
-        Value helper(MethodCallExpr call) {
+        void parameter(String name, Object argument) {
+            arguments.add(name);
+            locals.put(name, argument);
+        }
+
+        Object helper(MethodCallExpr call) {
             var method = bindings.helpers.get(call.getNameAsString());
-            var nested = new Body(this);
+            var nested = new Body(wire, packet, buffer, writing);
+            nested.active.addAll(active);
             if (!nested.active.add(method.getNameAsString())
                     || method.getParameters().size() != call.getArguments().size()) throw unknown(call);
-            nested.arguments.clear();
-            nested.prefix = "#" + sequence++ + ".";
             for (int i = 0; i < method.getParameters().size(); i++) {
                 var parameter = method.getParameter(i);
                 if (parameter.getTypeAsString().equals("ByteBuf")) {
                     if (!call.getArgument(i).equals(JavaAst.name(buffer))) throw unknown(call);
                     nested.buffer = parameter.getNameAsString();
                 } else {
-                    var alias = temp();
-                    assign(alias, value(call.getArgument(i)));
-                    nested.arguments.put(parameter.getNameAsString(), alias);
+                    nested.parameter(parameter.getNameAsString(), value(call.getArgument(i)));
                 }
             }
             var body = method.getBody().orElseThrow();
             for (var statement : body.getStatements()) {
                 if (statement instanceof ReturnStmt result
-                        && statement == body.getStatement(body.getStatements().size() - 1)) {
-                    var returned = nested.value(result.getExpression().orElseThrow());
-                    effects.addAll(nested.effects);
-                    return returned;
+                        && statement == body.getStatements().getLast().orElseThrow()) {
+                    return nested.value(result.getExpression().orElseThrow());
                 }
                 nested.step(statement);
             }
-            effects.addAll(nested.effects);
+
             if (!method.getType().isVoidType()) throw unknown(call);
-            return new Constant(null);
+            return null;
         }
     }
 }

@@ -10,7 +10,6 @@ import java.util.List;
 import org.stackanvil.packetforge.generator.schema.Schema.DispatchCase;
 import org.stackanvil.packetforge.generator.schema.Schema.Wire;
 import org.stackanvil.packetforge.generator.source.JavaAst;
-import org.stackanvil.packetforge.generator.source.SourceIndex;
 
 /** Composes codec expressions without printing or reparsing nested codecs. */
 public final class CodecAst {
@@ -54,14 +53,6 @@ public final class CodecAst {
         if (value.equals("Integer.MAX_VALUE")) return unbounded();
         int n = Integer.parseInt(value);
         return n < 0 ? new UnaryExpr(new IntegerLiteralExpr(value.substring(1)), UnaryExpr.Operator.MINUS) : integer(n);
-    }
-
-    public static Expression container(String kind, Expression inner, String max) {
-        return switch (kind) {
-            case "list", "set" -> factory(kind, inner, number(max));
-            case "optional", "nullable" -> factory(kind, inner);
-            default -> throw new SourceIndex.Unsupported("Unknown container: " + kind);
-        };
     }
 
     public static Expression values(String type) {

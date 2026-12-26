@@ -101,6 +101,33 @@ class CodecRulesTest {
     }
 
     @Test
+    void matchesDirectionalCollectionMethodsAndRejectsUnknownWriters() throws Exception {
+        var fixture = fixture();
+        var buffers = fixture.analyzer().buffers;
+        var source = fixture.source();
+        var list = buffers.read(
+                StaticJavaParser.parseExpression("buf.readList(FriendlyByteBuf::readVarInt)"), "buf", source);
+        assertEquals("list<VAR_INT>", list.shape());
+        assertEquals(
+                list,
+                buffers.write(
+                        StaticJavaParser.parseExpression("buf.writeCollection(this.data,FriendlyByteBuf::writeVarInt)")
+                                .asMethodCallExpr(),
+                        "buf",
+                        "data",
+                        list,
+                        source));
+        for (String invalid : java.util.List.of(
+                "buf.writeList(this.data,FriendlyByteBuf::writeVarInt)",
+                "buf.writeCollection(this.data,FriendlyByteBuf::writeUnsignedByte)",
+                "buf.writeCollection(this.data)"))
+            assertThrows(
+                    Unsupported.class,
+                    () -> buffers.write(
+                            StaticJavaParser.parseExpression(invalid).asMethodCallExpr(), "buf", "data", list, source));
+    }
+
+    @Test
     void matchesNestedFactoriesAndCollectionsByWholeCall() throws Exception {
         var fixture = fixture();
         var optional = match(fixture, "ByteBufCodecs.optional(ByteBufCodecs.stringUtf8(LIMIT))")

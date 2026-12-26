@@ -2,9 +2,8 @@ package org.stackanvil.packetforge.generator.analysis;
 
 import static org.stackanvil.packetforge.generator.analysis.Analyzer.shortText;
 import static org.stackanvil.packetforge.generator.analysis.BufferOperations.scalar;
+import static org.stackanvil.packetforge.generator.schema.WireShape.container;
 import static org.stackanvil.packetforge.generator.schema.Wires.VECTOR;
-import static org.stackanvil.packetforge.generator.schema.Wires.container;
-import static org.stackanvil.packetforge.generator.schema.Wires.either;
 
 import com.github.javaparser.ast.expr.*;
 import java.util.*;
@@ -96,7 +95,9 @@ final class CodecRules {
                 rule("ByteBufCodecs.holder($$key,$$inner)", Operands::holder),
                 rule("ByteBufCodecs.optionalTagCodec($$quota)", Operands::optionalTag),
                 rule("ByteBufCodecs.optional($$inner)", Operands::optional),
-                rule("ByteBufCodecs.either($$left,$$right)", m -> either(m.wire("left"), m.wire("right"))),
+                rule(
+                        "ByteBufCodecs.either($$left,$$right)",
+                        m -> container("either", UNBOUNDED, m.wire("left"), m.wire("right"))),
                 rule("ByteBufCodecs.map($$factory,$$key,$$value)", m -> m.map(UNBOUNDED)),
                 rule("ByteBufCodecs.map($$factory,$$key,$$value,$$max)", m -> m.map(m.limit())),
                 rule("ByteBufCodecs.collection($$factory,$$inner)", m -> m.collection(UNBOUNDED)),
@@ -105,8 +106,8 @@ final class CodecRules {
                 rule("ResourceKey.streamCodec($$registry)", m -> scalar("Identifier")),
                 rule("$$inner.cast()", Operands::inner),
                 rule("$$inner.apply(ByteBufCodecs::optional)", Operands::optional),
-                rule("$$inner.apply(ByteBufCodecs.list())", m -> container("list", m.inner(), UNBOUNDED)),
-                rule("$$inner.apply(ByteBufCodecs.list($$max))", m -> container("list", m.inner(), m.limit())),
+                rule("$$inner.apply(ByteBufCodecs.list())", m -> container("list", UNBOUNDED, m.inner())),
+                rule("$$inner.apply(ByteBufCodecs.list($$max))", m -> container("list", m.limit(), m.inner())),
                 rule("$$inner.apply(ByteBufCodecs.fixedSizeList($$max))", m -> fixedList(m.inner(), m.limit())),
                 rule("$$inner.apply(ByteBufCodecs.collection($$factory))", m -> m.collection(UNBOUNDED)),
                 rule("$$inner.apply(ByteBufCodecs.collection($$factory,$$max))", m -> m.collection(m.limit())),
@@ -163,7 +164,7 @@ final class CodecRules {
         }
 
         Wire optional() {
-            return container("optional", inner(), UNBOUNDED);
+            return container("optional", UNBOUNDED, inner());
         }
 
         Wire registry() {
@@ -174,27 +175,17 @@ final class CodecRules {
         }
 
         Wire holder() {
-            Wire direct = inner();
-            return new Wire(
-                    "org.stackanvil.packetforge.commons.RegistryValue<"
-                            + direct.javaType().boxed() + ">",
-                    CodecAst.factory("registryValue", direct.codec()),
-                    "holder(" + expr("key") + ")<" + direct.shape() + ">");
+            return container("holder(" + expr("key") + ")", null, inner());
         }
 
         Wire map(String max) {
-            Wire key = wire("key"), value = wire("value");
-            return new Wire(
-                    "java.util.Map<" + key.javaType().boxed() + ", "
-                            + value.javaType().boxed() + ">",
-                    CodecAst.factory("map", key.codec(), value.codec(), CodecAst.number(max)),
-                    new WireShape.Container("map", List.of(key.kind(), value.kind())));
+            return container("map", max, wire("key"), wire("value"));
         }
 
         Wire collection(String max) {
             if (!(expr("factory") instanceof MethodReferenceExpr factory))
                 throw new Unsupported("Unknown collection factory");
-            return container(factory.getScope().toString().contains("Set") ? "set" : "list", inner(), max);
+            return container(factory.getScope().toString().contains("Set") ? "set" : "list", max, inner());
         }
 
         Wire optionalTag() {

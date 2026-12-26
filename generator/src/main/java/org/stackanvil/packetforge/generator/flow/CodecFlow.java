@@ -1,75 +1,50 @@
 package org.stackanvil.packetforge.generator.flow;
 
-import java.util.List;
+import java.util.*;
 
-/** A pair of ordered serialization programs.
- * This representation has no dependency on a source parser, game classes or a Java emitter. */
-public record CodecFlow(List<Step> reader, List<Step> writer) {
+/** One ordered wire layout per feasible combination of flags and discriminators.
+ * A site identifies a source operation. Multiple paths can share the same site. */
+public record CodecFlow(List<Path> paths) {
     public CodecFlow {
-        reader = List.copyOf(reader);
-        writer = List.copyOf(writer);
+        paths = List.copyOf(paths);
     }
 
-    public record Port(String shape) {}
+    public record Port(String shape, List<Integer> sites) {
+        public Port {
+            sites = List.copyOf(sites);
+        }
 
-    public sealed interface Step permits Read, Write, Assign, Dispatch, Branch, Repeat, Construct {}
+        public Port(String shape, int site) {
+            this(shape, List.of(site));
+        }
 
-    public record Read(Variable target, Port port) implements Step {}
-
-    public record Write(Port port, Value value) implements Step {}
-
-    public record Assign(Variable target, Value value) implements Step {}
-
-    public record Branch(Value condition, List<Step> yes, List<Step> no) implements Step {
-        public Branch {
-            yes = List.copyOf(yes);
-            no = List.copyOf(no);
+        public Port(String shape) {
+            this(shape, List.of());
         }
     }
 
-    public record Dispatch(Variable selector, List<Arm> arms, List<Step> fallback) implements Step {
-        public Dispatch {
-            arms = List.copyOf(arms);
-            fallback = List.copyOf(fallback);
+    public record Input(int position, Port port) {
+        String shape() {
+            return port.shape();
         }
     }
 
-    public record Arm(int tag, List<Step> body) {
-        public Arm {
-            body = List.copyOf(body);
-        }
+    public sealed interface Decision permits Bit, Tag {
+        Input input();
     }
 
-    public record Construct(List<String> fields, List<Value> arguments) implements Step {
-        public Construct {
-            fields = List.copyOf(fields);
-            arguments = List.copyOf(arguments);
-            if (fields.size() != arguments.size()) throw new IllegalArgumentException("Invalid constructor arity");
+    public record Bit(Input input, int mask) implements Decision {}
+
+    public record Tag(Input input, Object value) implements Decision {}
+
+    public record Field(Port reader, Port writer) {}
+
+    public record Path(Map<Decision, Boolean> when, List<Field> sequence) {
+        public Path {
+            when = Map.copyOf(when);
+            sequence = List.copyOf(sequence);
         }
     }
-
-    public record Repeat(String index, int count, List<Step> body) implements Step {
-        public Repeat {
-            body = List.copyOf(body);
-        }
-    }
-
-    public sealed interface Value permits Variable, Constant, Binary, Not, Cast, Clamp, Product, Member {}
-
-    /** Named components retain the independent origin of each part of an aggregate. */
-    public record Product(List<String> names, List<Value> parts) implements Value {
-        public Product {
-            names = List.copyOf(names);
-            parts = List.copyOf(parts);
-            if (names.size() != parts.size()) throw new IllegalArgumentException("Invalid product arity");
-        }
-    }
-
-    public record Member(Value owner, String name) implements Value {}
-
-    public record Variable(String name, boolean field) implements Value {}
-
-    public record Constant(Object value) implements Value {}
 
     public enum Operator {
         MUL,
@@ -108,12 +83,4 @@ public record CodecFlow(List<Step> reader, List<Step> writer) {
             };
         }
     }
-
-    public record Binary(Operator operator, Value left, Value right) implements Value {}
-
-    public record Not(Value value) implements Value {}
-
-    public record Cast(String type, Value value) implements Value {}
-
-    public record Clamp(Value value, Number min, Number max) implements Value {}
 }

@@ -27,7 +27,6 @@ import java.util.Set;
 import org.stackanvil.packetforge.generator.minecraft.TextWire;
 import org.stackanvil.packetforge.generator.schema.Schema.*;
 import org.stackanvil.packetforge.generator.schema.WireShape;
-import org.stackanvil.packetforge.generator.schema.Wires;
 import org.stackanvil.packetforge.generator.source.AstPattern;
 import org.stackanvil.packetforge.generator.source.SourceIndex;
 import org.stackanvil.packetforge.generator.source.TypeRef;
@@ -166,7 +165,12 @@ final class ImperativeTypes {
                         .contains(raw)
                 && arguments.size() == 1)
             return collectionType(raw, arguments.get(0).asString());
-        if (raw.equals("Pair") && arguments.size() == 2) return pairType(arguments.get(0), arguments.get(1));
+        if (raw.equals("Pair") && arguments.size() == 2)
+            return WireShape.container(
+                    "program-pair",
+                    null,
+                    valueType(arguments.get(0).asString()),
+                    valueType(arguments.get(1).asString()));
         if (raw.equals("Holder") && arguments.size() == 1)
             return valueType(arguments.get(0).asString());
         if (raw.equals("ResourceKey")) return BufferOperations.scalar("Identifier");
@@ -176,16 +180,7 @@ final class ImperativeTypes {
     private Wire collectionType(String raw, String innerName) {
         Wire inner = valueType(innerName);
         String kind = raw.equals("Optional") ? "optional" : raw.contains("Set") ? "set" : "list";
-        return Wires.container(kind, inner, "Integer.MAX_VALUE");
-    }
-
-    private Wire pairType(Type firstType, Type secondType) {
-        Wire first = valueType(firstType.asString()), second = valueType(secondType.asString());
-        return new Wire(
-                "org.stackanvil.packetforge.commons.Pair<" + first.javaType().boxed() + ", "
-                        + second.javaType().boxed() + ">",
-                null,
-                "program-pair<" + first.shape() + "," + second.shape() + ">");
+        return WireShape.container(kind, "Integer.MAX_VALUE", inner);
     }
 
     private Wire namedValueType(String name) {

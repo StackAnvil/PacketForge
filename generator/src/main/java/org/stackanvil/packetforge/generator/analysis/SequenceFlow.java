@@ -90,7 +90,18 @@ final class SequenceFlow {
             UnaryExpr.Operator.PREFIX_DECREMENT,
             UnaryExpr.Operator.POSTFIX_DECREMENT);
 
-    record Summary(int readerPrefix, int writerPrefix, Port port, List<String> fields) {}
+    record Summary(int readerPrefix, int writerPrefix, String shape) {
+        Port port(BlockStmt body, int prefix) {
+            List<Integer> sites = new ArrayList<>();
+            for (var statement :
+                    body.getStatements().subList(prefix, body.getStatements().size()))
+                statement.walk(
+                        MethodCallExpr.class,
+                        call -> JavaFlowEmitter.Transfer.of(call)
+                                .ifPresent(op -> sites.addAll(op.port().sites())));
+            return new Port(shape, sites);
+        }
+    }
 
     static Optional<Summary> match(BlockStmt reader, BlockStmt writer, List<String> fields) {
         if (reader.isEmpty()) return Optional.empty();
@@ -99,6 +110,8 @@ final class SequenceFlow {
         if (!packed
                 && !(last instanceof DoStmt)
                 && reader.findFirst(ArrayCreationExpr.class).isEmpty()) return Optional.empty();
+        reader = JavaFlowEmitter.preview(reader);
+        writer = JavaFlowEmitter.preview(writer);
         var fixed = FIXED_READ.match(reader);
         if (fixed.isPresent()) {
             var pair = FIXED_WRITE.require(writer, fixed.get(), "Fixed bytes writer changed");
@@ -106,7 +119,7 @@ final class SequenceFlow {
                     .orElseThrow(() -> new Unsupported("Expected fixed byte length"));
             if (!fields.equals(List.of(pair.name("field"))))
                 throw new Unsupported("Fixed byte length or projection changed");
-            return Optional.of(new Summary(0, 0, new Port("bytes[" + size.asNumber() + "]"), fields));
+            return Optional.of(new Summary(0, 0, "bytes[" + size.asNumber() + "]"));
         }
         if (!packed && !(last instanceof DoStmt)) return Optional.empty();
         var read = (packed ? PACKED_READ : CONTINUED_READ).suffix(reader, AstPattern.bindings());
@@ -121,7 +134,7 @@ final class SequenceFlow {
         if (!fields.containsAll(columns) || new HashSet<>(columns).size() != columns.size())
             throw new Unsupported("Invalid sequence columns");
         String shape = packed ? "counted<VAR_LONG:12>" : "continued<BYTE:7," + pair.expression("codec") + ">";
-        return Optional.of(new Summary(read.get().start(), write.start(), new Port(shape), columns));
+        return Optional.of(new Summary(read.get().start(), write.start(), shape));
     }
 
     private static String field(AstPattern.Bindings pair, String local, String accessor) {
