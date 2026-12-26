@@ -15,8 +15,6 @@ import org.stackanvil.packetforge.generator.source.SourceIndex;
 /** Orchestrates imperative serialization lowering using shared types, projections and rewrites. */
 final class ProgramLowerer {
 
-    private record Normalized(BlockStmt decode, boolean constructorMode) {}
-
     private final ImperativeContext context;
     private final ImperativeTypes types;
     private final SourceIndex.Source source;
@@ -33,8 +31,32 @@ final class ProgramLowerer {
         this.types = new ImperativeTypes(context);
     }
 
-    ModelLayout lower(Expression codec) {
+    /** Reuse the original method pair for projection only when symbolic analysis cannot model it. */
+    ModelLayout extract(Expression codec, StringJoiner failures) {
         var methods = CodecMethods.resolve(codec, source);
+        try {
+            return analyzer.counted("layout.program", lower(methods));
+        } catch (SourceIndex.InvalidLayout mismatch) {
+            throw new SourceIndex.InvalidLayout(failures.add("imperative: " + mismatch.getMessage())
+                    .add("projection: skipped after a proven wire mismatch")
+                    .toString());
+        } catch (Unsupported outside) {
+            failures.add("imperative: " + outside.getMessage());
+        }
+        try {
+            return analyzer.counted(
+                    "layout.projection", ModelLayout.fields(new LinearWireProjection(analyzer).lower(methods, source)));
+        } catch (Unsupported failure) {
+            throw new Unsupported(
+                    failures.add("projection: " + failure.getMessage()).toString());
+        }
+    }
+
+    ModelLayout lower(Expression codec) {
+        return lower(CodecMethods.resolve(codec, source));
+    }
+
+    ModelLayout lower(CodecMethods methods) {
         context.valueName = methods.value();
         return lowerBodies(methods.read(), methods.write(), methods.input(), methods.output(), methods.constructor());
     }
@@ -42,9 +64,14 @@ final class ProgramLowerer {
     ModelLayout lowerBodies(BlockStmt decode, BlockStmt encode, String input, String output, boolean constructorMode) {
         decode = decode.clone();
         encode = encode.clone();
-        var normalized = normalizeConstructor(decode, constructorMode);
-        decode = normalized.decode();
-        constructorMode = normalized.constructorMode();
+        if (decode.findFirst(ExplicitConstructorInvocationStmt.class).isPresent()) {
+            if (decode.getStatements().size() != 1
+                    || !(decode.getStatement(0) instanceof ExplicitConstructorInvocationStmt call)
+                    || !call.isThis()) throw new Unsupported("Imperative constructor delegates with extra statements");
+            decode = JavaAst.block(JavaAst.returnValue(
+                    JavaAst.object(source.name(), call.getArguments().toArray(Expression[]::new))));
+            constructorMode = false;
+        }
         detectBoundedArrays(decode, input);
         types.collectTypes();
         types.registerLocals(decode, encode);
@@ -53,25 +80,19 @@ final class ProgramLowerer {
         try {
             new MinecraftJavaAdapter(context, types, input, false).prepare(decode);
             new MinecraftJavaAdapter(context, types, output, true).prepare(encode);
-            var bodies = new FlowAnalyzer(List.copyOf(context.fields.keySet()), context.bindings).lower(decode, encode);
+            new FlowAnalyzer(List.copyOf(context.fields.keySet()), context.bindings).verify(decode, encode);
             if (context.bindings.operations.isEmpty()) throw new Unsupported("No wire operations");
             var layout = layout();
-            return ModelLayout.program(layout, program(layout, bodies, constructorMode));
+            if (constructorMode) finishConstructor(decode, layout);
+            var program = new Program(
+                    decode,
+                    encode,
+                    List.copyOf(context.bindings.operations),
+                    List.copyOf(context.bindings.helpers.values()));
+            return ModelLayout.program(layout, program);
         } catch (SymbolicExecution.OutsideSubset problem) {
             throw new Unsupported("Cannot verify serialization flow for " + context.source.name());
         }
-    }
-
-    private Normalized normalizeConstructor(BlockStmt decode, boolean constructorMode) {
-        if (decode.findAll(ExplicitConstructorInvocationStmt.class).isEmpty())
-            return new Normalized(decode, constructorMode);
-        if (decode.getStatements().size() != 1
-                || !(decode.getStatement(0) instanceof ExplicitConstructorInvocationStmt invocation)
-                || !invocation.isThis())
-            throw new Unsupported("Imperative constructor delegates with extra statements");
-        var created = JavaAst.object(source.name(), invocation.getArguments().toArray(Expression[]::new));
-        var block = JavaAst.block(JavaAst.returnValue(created));
-        return new Normalized(block, false);
     }
 
     private static final AstPattern ELEMENT_READ = AstPattern.statement("$Type $element = $input.$read();");
@@ -136,35 +157,26 @@ final class ProgramLowerer {
                 .toList();
     }
 
-    private Program program(List<Field> layout, JavaFlowEmitter.Bodies bodies, boolean constructorMode) {
-        var decode = bodies.reader();
-        BlockStmt programDecode = decode;
-        if (constructorMode) {
-            programDecode = new BlockStmt();
-            for (var field : layout)
-                programDecode.addStatement(JavaAst.localStatement(
-                        field.read().type(),
-                        ImperativeContext.local(field.name()),
-                        defaultValue(field.read().type())));
-            for (var statement : decode.getStatements()) programDecode.addStatement(statement.clone());
-            var arguments = context.fields.keySet().stream()
-                    .map(name -> (Expression) JavaAst.name(ImperativeContext.local(name)))
-                    .toList();
-            programDecode.addStatement(JavaAst.returnValue(JavaAst.object(
-                    context.generatedName.substring(context.generatedName.lastIndexOf('.') + 1),
-                    arguments.toArray(Expression[]::new))));
+    private void finishConstructor(BlockStmt decode, List<Field> layout) {
+        var arguments = new ArrayList<Expression>();
+        for (var field : layout) {
+            String name = ImperativeContext.local(field.name()),
+                    type = field.read().type();
+            decode.addStatement(arguments.size(), JavaAst.localStatement(type, name, defaultValue(type)));
+            arguments.add(JavaAst.name(name));
         }
-        return new Program(programDecode, bodies.writer(), List.copyOf(context.bindings.operations), bodies.helpers());
+        String name = context.generatedName.substring(context.generatedName.lastIndexOf('.') + 1);
+        decode.addStatement(JavaAst.returnValue(JavaAst.object(name, arguments.toArray(Expression[]::new))));
     }
 
     private static Expression defaultValue(String type) {
         return switch (type) {
             case "boolean" -> JavaAst.bool(false);
             case "byte", "short", "int" -> JavaAst.integer(0);
-            case "long" -> JavaAst.longValue(0);
+            case "long" -> new LongLiteralExpr("0L");
             case "float" -> new DoubleLiteralExpr("0f");
             case "double" -> new DoubleLiteralExpr("0d");
-            default -> JavaAst.nullValue();
+            default -> new NullLiteralExpr();
         };
     }
 }

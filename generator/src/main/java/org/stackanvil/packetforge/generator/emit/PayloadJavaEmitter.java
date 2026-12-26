@@ -18,7 +18,6 @@ import javax.lang.model.SourceVersion;
 import org.stackanvil.packetforge.generator.schema.CodecAst;
 import org.stackanvil.packetforge.generator.schema.Schema.*;
 import org.stackanvil.packetforge.generator.schema.WireShape;
-import org.stackanvil.packetforge.generator.source.JavaAst;
 
 /** Emits sealed cases with typed codecs. No discriminator can be paired with the wrong value type. */
 final class PayloadJavaEmitter {
@@ -37,47 +36,42 @@ final class PayloadJavaEmitter {
         String keyType = table.key().javaType().boxed();
         declaration.addExtendedType(classType("TypedPayload").setTypeArguments(type(keyType)));
         var keyCodec = table.key().codec();
-        var decode = block(localStatement("var", "type", call(keyCodec, "decode", name("input"))));
+        var decode = block(statement("var type=$0.decode(input);", keyCodec));
         var entries = new ArrayList<SwitchEntry>();
         for (var branch : table.cases()) {
             String full = api.caseType(table.name(), branch.key()), local = full.substring(full.lastIndexOf('.') + 1);
             Expression discriminator = CodecAst.key(table.key(), branch);
             addCase(declaration, local, branch.value(), keyType, discriminator);
             var codec = field(name(local), "CODEC");
-            decode.addStatement(ifStatement(
-                    matches(name("type"), discriminator), returnValue(call(codec, "decode", name("input")))));
+            decode.addStatement(
+                    statement("if(java.util.Objects.equals(type,$0)) return $1.decode(input);", discriminator, codec));
             entries.add(encodeCase(local, codec, name("payload")));
         }
         if (table.fallback() == null) {
-            decode.addStatement(reject("Unknown payload discriminator: "));
+            decode.addStatement(statement(
+                    "throw new IllegalArgumentException($0 + type);", string("Unknown payload discriminator: ")));
         } else {
             addUnknown(declaration, table, keyType);
             var fallback = table.fallback().codec();
-            decode.addStatement(returnValue(object("Unknown", name("type"), call(fallback, "decode", name("input")))));
+            decode.addStatement(statement("return new Unknown(type,$0.decode(input));", fallback));
             entries.add(encodeCase("Unknown", fallback, call(name("payload"), "data")));
         }
-        var encode = block(
-                expressionStatement(call(keyCodec, "encode", name("output"), call(name("value"), "type"))),
-                switchStatement(name("value"), entries));
+        var encode = statement("{ $0.encode(output,value.type()); switch(value){} }", keyCodec)
+                .asBlockStmt();
+        encode.getStatement(1).asSwitchStmt().getEntries().addAll(entries);
         var codec = Emitter.codec(simple, decode, encode);
         declaration.addFieldWithInitializer(Emitter.codecType(simple), "CODEC", codec);
         return unit;
     }
 
     private static SwitchEntry encodeCase(String local, Expression codec, Expression value) {
-        return patternEntry(local, "payload", expressionStatement(call(codec, "encode", name("output"), value)));
-    }
-
-    private static Expression matches(Expression value, Expression discriminator) {
-        return staticCall("java.util.Objects", "equals", value, discriminator);
-    }
-
-    private static Statement reject(String message) {
-        return throwValue(expression("new IllegalArgumentException($0 + type)", JavaAst.string(message)));
+        return statement("switch(value){ case $0 payload -> $1.encode(output,$2); }", type(local), codec, value)
+                .asSwitchStmt()
+                .getEntry(0);
     }
 
     private static Statement requireValue(String value) {
-        return expressionStatement(staticCall("java.util.Objects", "requireNonNull", name(value)));
+        return statement("java.util.Objects.requireNonNull($0);", name(value));
     }
 
     private void addCase(
@@ -94,12 +88,9 @@ final class PayloadJavaEmitter {
         }
         record.addMember(member("public $0 type(){ return $1; }", type(keyType), discriminator));
         var lazy = CodecAst.lazy(value.codec());
-        var mapped = staticCall(
-                "WireCodecs",
-                "mapped",
-                lazy,
-                unit ? lambda("ignored", object(local)) : methodReference(local, "new"),
-                unit ? lambda("ignored", qualified("Unit.INSTANCE")) : methodReference(local, "value"));
+        var mapped = unit
+                ? expression("WireCodecs.mapped($0, ignored -> new $1(), ignored -> Unit.INSTANCE)", lazy, type(local))
+                : expression("WireCodecs.mapped($0,$1::new,$1::value)", lazy, type(local));
         record.addFieldWithInitializer(Emitter.codecType(local), "CODEC", mapped, PUBLIC, STATIC, FINAL);
         construction(owner, record, local, value, unit);
     }
@@ -112,8 +103,11 @@ final class PayloadJavaEmitter {
         Expression normalized =
                 keyType.equals(KEY) ? staticCall(KEY, "key", call(name("type"), "asString")) : name("type");
         for (var branch : table.cases())
-            checks.addStatement(ifStatement(
-                    matches(normalized, CodecAst.key(table.key(), branch)), reject("Known payload channel: ")));
+            checks.addStatement(statement(
+                    "if(java.util.Objects.equals($0,$1)) throw new IllegalArgumentException($2 + type);",
+                    normalized,
+                    CodecAst.key(table.key(), branch),
+                    string("Known payload channel: ")));
         record.addMember(
                 new CompactConstructorDeclaration("Unknown").setPublic(true).setBody(checks));
         owner.addMember(record);

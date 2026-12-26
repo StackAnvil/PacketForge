@@ -12,79 +12,44 @@ import org.stackanvil.packetforge.generator.source.SourceIndex;
 /** Projects independent wire reads and writes across game-object construction and normalization. */
 record LinearWireProjection(Analyzer analyzer) {
 
-    List<Field> lower(Expression codec, SourceIndex.Source source) {
-        var methods = CodecMethods.resolve(codec, source);
+    List<Field> lower(CodecMethods methods, SourceIndex.Source source) {
         return lowerBodies(methods.read(), methods.write(), methods.input(), methods.output(), source);
     }
 
     List<Field> lowerBodies(BlockStmt read, BlockStmt write, String input, String output, SourceIndex.Source source) {
-        List<Field> fields = new ArrayList<>();
+        List<CodecHeader.Read> reads = new ArrayList<>();
         Set<String> names = new HashSet<>();
         boolean finished = false;
         for (var statement : read.getStatements()) {
-            String name = null, originalType = null;
-            Expression value = null;
-            if (!finished && statement instanceof ExpressionStmt expression) {
-                if (expression.getExpression() instanceof VariableDeclarationExpr variables
-                        && variables.getVariables().size() == 1
-                        && variables.getVariable(0).getInitializer().isPresent()) {
-                    var variable = variables.getVariable(0);
-                    name = variable.getNameAsString();
-                    originalType = variable.getTypeAsString();
-                    value = variable.getInitializer().get();
-                } else if (expression.getExpression() instanceof AssignExpr assignment
-                        && assignment.getOperator() == AssignExpr.Operator.ASSIGN
-                        && assignment.getTarget() instanceof FieldAccessExpr target
-                        && target.getScope() instanceof ThisExpr) {
-                    name = target.getNameAsString();
-                    originalType = Analyzer.declaredType(name, source);
-                    value = assignment.getValue();
-                }
-            }
-            if (value != null && mentions(value, input)) {
-                Wire wire = read(value, input, source);
-                if (!names.add(name)) throw new Unsupported("Wire projection assigns a field more than once");
-                fields.add(new Field(
-                        name,
-                        originalType,
-                        new Wire(wire.type(), wire.codec(), wire.shape(), source.name() + "#decode:" + value),
-                        wire));
-            } else {
+            if (!mentions(statement, input)) {
                 finished = true;
-                if (mentions(statement, input))
-                    throw new Unsupported("Wire projection reader has dependent or conditional buffer operations");
+                continue;
             }
+            if (finished)
+                throw new Unsupported("Wire projection reader has dependent or conditional buffer operations");
+            var decoded = CodecHeader.read(statement, source)
+                    .orElseThrow(() -> new Unsupported("Expected an independent wire read"));
+            if (!names.add(decoded.name())) throw new Unsupported("Wire projection assigns a field more than once");
+            reads.add(decoded);
         }
-        if (fields.isEmpty()) throw new Unsupported("Wire projection has no independent reads");
-        int position = 0;
+        if (reads.isEmpty()) throw new Unsupported("Wire projection has no independent reads");
+        var fields = new ArrayList<Field>();
         for (var statement : write.getStatements()) {
             if (statement instanceof ExpressionStmt expression
                     && expression.getExpression() instanceof MethodCallExpr call
                     && writes(call, output)) {
-                if (position >= fields.size()) throw new Unsupported("Wire projection has more writes than reads");
-                var field = fields.get(position);
-                MethodCallExpr projected = call.clone();
+                if (fields.size() >= reads.size()) throw new Unsupported("Wire projection has more writes than reads");
+                var field = reads.get(fields.size());
+                var decoded = read(field.value(), input, source).project(source.name() + "#decode:" + field.value());
                 int argument = call.getNameAsString().equals("encode") ? 1 : 0;
-                projected.setArgument(argument, new FieldAccessExpr(new ThisExpr(), field.name()));
-                Wire encoded = analyzer.buffers.write(projected, output, field.name(), field.read(), source);
-                if (!field.read().type().equals(encoded.type())
-                        || !field.read().shape().equals(encoded.shape()))
-                    throw new Unsupported("Wire projection reader and writer operations differ at " + field.name());
-                fields.set(
-                        position++,
-                        new Field(
-                                field.name(),
-                                field.originalType(),
-                                field.read(),
-                                new Wire(
-                                        encoded.type(),
-                                        encoded.codec(),
-                                        encoded.shape(),
-                                        source.name() + "#encode:" + call.getArgument(argument))));
+                var projected = call.clone().setArgument(argument, new FieldAccessExpr(new ThisExpr(), field.name()));
+                var pair = analyzer.buffers.pair(field.name(), field.type(), decoded, projected, output, source);
+                var encoded = pair.write().project(source.name() + "#encode:" + call.getArgument(argument));
+                fields.add(new Field(field.name(), field.type(), decoded, encoded));
             } else if (mentions(statement, output))
                 throw new Unsupported("Wire projection writer has dependent or conditional buffer operations");
         }
-        if (position != fields.size())
+        if (reads.size() != fields.size())
             throw new Unsupported("Wire projection reader and writer operation counts differ");
         return List.copyOf(fields);
     }

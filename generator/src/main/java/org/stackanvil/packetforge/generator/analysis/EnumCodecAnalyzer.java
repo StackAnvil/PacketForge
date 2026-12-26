@@ -60,40 +60,6 @@ record EnumCodecAnalyzer(Analyzer analyzer) {
         throw new Unsupported("Unknown enum factory: " + shortText(call));
     }
 
-    Expression constructorField(
-            List<ConstructorDeclaration> constructors,
-            List<Expression> arguments,
-            String field,
-            Set<ConstructorDeclaration> visited) {
-        List<Expression> values = new ArrayList<>();
-        for (var constructor : constructors) {
-            if (constructor.getParameters().size() != arguments.size() || visited.contains(constructor)) continue;
-            Set<ConstructorDeclaration> next = new HashSet<>(visited);
-            next.add(constructor);
-            Map<String, Expression> parameters = new HashMap<>();
-            for (int i = 0; i < arguments.size(); i++)
-                parameters.put(constructor.getParameter(i).getNameAsString(), arguments.get(i));
-            for (var statement : constructor.getBody().getStatements()) {
-                if (statement instanceof ExplicitConstructorInvocationStmt delegation && delegation.isThis())
-                    values.add(constructorField(
-                            constructors,
-                            delegation.getArguments().stream()
-                                    .map(e -> ObjectProjection.substitute(e, parameters))
-                                    .toList(),
-                            field,
-                            next));
-                if (statement instanceof ExpressionStmt expression
-                        && expression.getExpression() instanceof AssignExpr assignment
-                        && assignment.getTarget().toString().equals("this." + field)
-                        && assignment.getOperator() == AssignExpr.Operator.ASSIGN)
-                    values.add(ObjectProjection.substitute(assignment.getValue(), parameters));
-            }
-        }
-        if (values.isEmpty() || values.stream().map(Object::toString).distinct().count() != 1)
-            throw new Unsupported("Ambiguous enum constructor ID: " + field);
-        return values.getFirst();
-    }
-
     Wire switchCodec(MethodCallExpr call, Wire inner, SourceIndex.Source context) {
         var source = analyzer.index.source(call.getScope().orElseThrow().toString(), context);
         if (!(source.declaration() instanceof EnumDeclaration))
@@ -169,15 +135,13 @@ record EnumCodecAnalyzer(Analyzer analyzer) {
                                 "ByIdMap.OutOfBoundsStrategy.WRAP",
                                 "ByIdMap.OutOfBoundsStrategy.CLAMP")
                         .contains(policy)) throw new Unsupported("Unknown enum ID fallback");
-        var constructors = source.declaration().getConstructors();
+        var owner = (EnumDeclaration) source.declaration();
         List<String> ids = new ArrayList<>();
-        for (var constant : ((EnumDeclaration) source.declaration()).getEntries()) {
+        for (var constant : owner.getEntries()) {
             ids.add(
                     idField.equals("$ordinal")
                             ? Integer.toString(ids.size())
-                            : analyzer.integer(
-                                    constructorField(constructors, constant.getArguments(), idField, new HashSet<>()),
-                                    source));
+                            : analyzer.integer(ObjectProjection.enumField(owner, constant, idField), source));
         }
         if (!sparse
                 && !ids.stream()

@@ -9,13 +9,11 @@ import com.github.javaparser.ParserConfiguration;
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.NodeList;
 import com.github.javaparser.ast.body.BodyDeclaration;
-import com.github.javaparser.ast.body.Parameter;
 import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.expr.*;
 import com.github.javaparser.ast.stmt.*;
 import com.github.javaparser.ast.type.ClassOrInterfaceType;
 import com.github.javaparser.ast.type.Type;
-import com.github.javaparser.ast.type.UnknownType;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
@@ -30,6 +28,16 @@ public final class JavaAst {
 
     private static final Map<String, BodyDeclaration<?>> MEMBERS = new HashMap<>();
     private static final Map<String, Expression> EXPRESSIONS = new HashMap<>();
+
+    private static final Map<String, Statement> STATEMENTS = new HashMap<>();
+
+    public static Statement statement(String pattern, Node... arguments) {
+        return fill(
+                STATEMENTS
+                        .computeIfAbsent(pattern, k -> parsed(PARSER.parseStatement(k)))
+                        .clone(),
+                arguments);
+    }
 
     public static BodyDeclaration<?> member(String pattern, Node... arguments) {
         return fill(
@@ -105,20 +113,6 @@ public final class JavaAst {
         return call(qualified(owner), method, arguments);
     }
 
-    private static MethodCallExpr callWithTypeArguments(
-            Expression scope, String method, List<String> typeArguments, Expression... arguments) {
-        var call = call(scope, method, arguments);
-        var types = new NodeList<Type>();
-        for (String argument : typeArguments) types.add(type(argument));
-        call.setTypeArguments(types);
-        return call;
-    }
-
-    public static MethodCallExpr staticCallWithTypeArguments(
-            String owner, String method, List<String> typeArguments, Expression... arguments) {
-        return callWithTypeArguments(qualified(owner), method, typeArguments, arguments);
-    }
-
     public static ObjectCreationExpr object(String type, Expression... arguments) {
         return object(classType(type), arguments);
     }
@@ -129,24 +123,8 @@ public final class JavaAst {
         return new ObjectCreationExpr(null, type.clone(), argumentsList);
     }
 
-    public static ClassExpr classLiteral(String type) {
-        return new ClassExpr(type(type));
-    }
-
     public static CastExpr cast(String type, Expression value) {
         return new CastExpr(type(type), copy(value));
-    }
-
-    public static CastExpr castEnclosed(String type, Expression value) {
-        return cast(type, enclosed(value));
-    }
-
-    public static EnclosedExpr enclosed(Expression value) {
-        return new EnclosedExpr(copy(value));
-    }
-
-    public static ArrayAccessExpr arrayAccess(Expression array, Expression index) {
-        return new ArrayAccessExpr(copy(array), copy(index));
     }
 
     public static MethodReferenceExpr methodReference(String scope, String identifier) {
@@ -154,16 +132,6 @@ public final class JavaAst {
         reference.setScope(new TypeExpr(type(scope)));
         reference.setIdentifier(identifier);
         return reference;
-    }
-
-    public static LambdaExpr lambda(String parameter, Expression body) {
-        return lambda(List.of(parameter), body);
-    }
-
-    public static LambdaExpr lambda(List<String> parameters, Expression body) {
-        var values = new NodeList<Parameter>();
-        for (String parameter : parameters) values.add(new Parameter(new UnknownType(), parameter));
-        return new LambdaExpr(values, copy(body)).setEnclosingParameters(parameters.size() != 1);
     }
 
     public static StringLiteralExpr string(String value) {
@@ -174,35 +142,13 @@ public final class JavaAst {
         return new IntegerLiteralExpr(Integer.toString(value));
     }
 
-    public static LongLiteralExpr longValue(long value) {
-        return new LongLiteralExpr(Long.toString(value) + "L");
-    }
-
     public static BooleanLiteralExpr bool(boolean value) {
         return new BooleanLiteralExpr(value);
     }
 
-    public static NullLiteralExpr nullValue() {
-        return new NullLiteralExpr();
-    }
-
-    public static TypePatternExpr pattern(String type, String name) {
-        var pattern = new TypePatternExpr();
-        pattern.setType(type(type));
-        pattern.setName(name);
-        return pattern;
-    }
-
-    public static VariableDeclarationExpr local(Type type, String name, Expression initializer) {
-        return new VariableDeclarationExpr(new VariableDeclarator(type.clone(), name, copy(initializer)));
-    }
-
-    public static VariableDeclarationExpr local(String type, String name, Expression initializer) {
-        return local(type(type), name, initializer);
-    }
-
     public static ExpressionStmt localStatement(String type, String name, Expression initializer) {
-        return new ExpressionStmt(local(type, name, initializer));
+        return new ExpressionStmt(
+                new VariableDeclarationExpr(new VariableDeclarator(type(type), name, copy(initializer))));
     }
 
     public static ExpressionStmt expressionStatement(Expression expression) {
@@ -213,32 +159,10 @@ public final class JavaAst {
         return new ReturnStmt(copy(value));
     }
 
-    public static IfStmt ifStatement(Expression condition, Statement thenStatement) {
-        return new IfStmt(copy(condition), copy(thenStatement), null);
-    }
-
-    public static ThrowStmt throwValue(Expression value) {
-        return new ThrowStmt(copy(value));
-    }
-
     public static ExplicitConstructorInvocationStmt thisInvocation(Expression... arguments) {
         var values = new NodeList<Expression>();
         for (Expression argument : arguments) values.add(copy(argument));
         return new ExplicitConstructorInvocationStmt(true, null, values);
-    }
-
-    public static SwitchStmt switchStatement(Expression selector, List<SwitchEntry> entries) {
-        var values = new NodeList<SwitchEntry>();
-        for (SwitchEntry entry : entries) values.add(entry.clone());
-        return new SwitchStmt(copy(selector), values);
-    }
-
-    public static SwitchEntry patternEntry(String type, String name, Statement... statements) {
-        var entry = new SwitchEntry();
-        entry.setType(SwitchEntry.Type.EXPRESSION);
-        entry.setLabels(new NodeList<>(pattern(type, name)));
-        for (Statement statement : statements) entry.addStatement(copy(statement));
-        return entry;
     }
 
     public static BlockStmt block(Statement... statements) {

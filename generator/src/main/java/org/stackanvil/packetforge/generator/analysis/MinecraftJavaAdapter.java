@@ -11,7 +11,6 @@ import com.github.javaparser.ast.expr.*;
 import com.github.javaparser.ast.stmt.Statement;
 import com.github.javaparser.ast.visitor.ModifierVisitor;
 import com.github.javaparser.ast.visitor.Visitable;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -30,7 +29,7 @@ final class MinecraftJavaAdapter extends ModifierVisitor<Void> {
     private final Analyzer analyzer;
     private final SourceIndex.Source source;
     private final ImperativeTypes types;
-    private final ObjectProjection projection;
+
     private final String buffer;
     private final boolean encode;
 
@@ -39,7 +38,7 @@ final class MinecraftJavaAdapter extends ModifierVisitor<Void> {
         this.analyzer = context.analyzer;
         this.source = context.source;
         this.types = types;
-        this.projection = new ObjectProjection(analyzer, source, types);
+
         this.buffer = buffer;
         this.encode = encode;
     }
@@ -112,9 +111,7 @@ final class MinecraftJavaAdapter extends ModifierVisitor<Void> {
             if (!encode)
                 return JavaAst.staticCall("WireCodecs", "readFixedInto", JavaAst.name(buffer), call.getArgument(0));
             var value = lower(call.getArgument(0));
-            var length = JavaAst.field(JavaAst.enclosed(value), "length");
-            return JavaAst.call(
-                    JavaAst.staticCall("WireCodecs", "fixedBytes", length), "encode", JavaAst.name(buffer), value);
+            return JavaAst.expression("WireCodecs.fixedBytes(($0).length).encode($1, $0)", value, JavaAst.name(buffer));
         }
         if (!encode && method.startsWith("read"))
             return primitive(analyzer.buffers.read(call, buffer, source), call, 0);
@@ -136,12 +133,13 @@ final class MinecraftJavaAdapter extends ModifierVisitor<Void> {
     }
 
     private Expression transfer(Wire wire, MethodCallExpr call) {
-        return encode ? encode(wire, lower(call.getArgument(1))) : decode(wire);
+        return encode
+                ? context.bindings.write(wire, buffer, lower(call.getArgument(1)))
+                : context.bindings.read(wire, buffer);
     }
 
     private Expression primitive(Wire wire, MethodCallExpr call, int index) {
-        var binding = new JavaFlowEmitter.Binding(wire);
-        return encode ? encode(wire, binding.coerce(lower(call.getArgument(index)))) : binding.decoded(decode(wire));
+        return context.bindings.primitive(wire, buffer, encode ? lower(call.getArgument(index)) : null);
     }
 
     private Expression ordinal(MethodCallExpr call) {
@@ -162,10 +160,10 @@ final class MinecraftJavaAdapter extends ModifierVisitor<Void> {
         var initializer = owner.findInitializer("VALUES").orElseThrow(() -> new Unsupported("Enum has no values list"));
         if (!initializer.toString().equals("List.of(values())"))
             throw new Unsupported("Enum values list changes its order");
-        Expression valuesMethod =
-                JavaAst.call(JavaAst.qualified(analyzer.model(owner.name()).generatedName()), "values");
-        return JavaAst.arrayAccess(
-                valuesMethod, (Expression) original.getArgument(0).accept(this, null));
+        return JavaAst.expression(
+                "$0.values()[$1]",
+                JavaAst.qualified(analyzer.model(owner.name()).generatedName()),
+                lower(original.getArgument(0)));
     }
 
     private Expression optionalProjection(MethodCallExpr call) {
@@ -174,8 +172,8 @@ final class MinecraftJavaAdapter extends ModifierVisitor<Void> {
         call.setScope((Expression) call.getScope().orElseThrow().accept(this, null));
         call.setArgument(
                 0,
-                JavaAst.lambda(
-                        "$packetforge_mapped_value",
+                JavaAst.expression(
+                        "$packetforge_mapped_value -> $0",
                         JavaAst.call(JavaAst.name("$packetforge_mapped_value"), projected.name())));
         return call;
     }
@@ -198,8 +196,9 @@ final class MinecraftJavaAdapter extends ModifierVisitor<Void> {
         call.setScope((Expression) call.getScope().get().accept(this, null));
         call.setArgument(
                 0,
-                JavaAst.lambda(
-                        "$packetforge_optional_value", encode(wire, JavaAst.name("$packetforge_optional_value"))));
+                JavaAst.expression(
+                        "$packetforge_optional_value -> $0",
+                        context.bindings.write(wire, buffer, JavaAst.name("$packetforge_optional_value"))));
         return call;
     }
 
@@ -275,14 +274,6 @@ final class MinecraftJavaAdapter extends ModifierVisitor<Void> {
         return new MethodCallExpr(null, generated, new NodeList<>(arguments(call)));
     }
 
-    private Expression decode(Wire wire) {
-        return context.bindings.read(wire, buffer);
-    }
-
-    private Expression encode(Wire wire, Expression value) {
-        return context.bindings.write(wire, buffer, value);
-    }
-
     @Override
     public Visitable visit(FieldAccessExpr field, Void ignored) {
         if (Set.of("Integer", "Long", "Float", "Double")
@@ -354,7 +345,7 @@ final class MinecraftJavaAdapter extends ModifierVisitor<Void> {
 
     private Expression construct(
             ObjectCreationExpr creation, SourceIndex.Source owner, String type, List<String> fields) {
-        var values = projection.fields(owner, creation.getArguments(), new HashSet<>());
+        var values = ObjectProjection.fields(analyzer.index, types, owner, creation.getArguments());
         var arguments = new NodeList<Expression>();
         for (String field : fields) {
             var value = values.get(field);

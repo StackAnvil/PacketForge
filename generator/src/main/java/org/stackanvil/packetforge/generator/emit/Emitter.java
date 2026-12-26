@@ -7,8 +7,10 @@ import com.github.javaparser.ast.CompilationUnit;
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.body.RecordDeclaration;
+import com.github.javaparser.ast.expr.ClassExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
+import com.github.javaparser.ast.expr.NullLiteralExpr;
 import com.github.javaparser.ast.stmt.BlockStmt;
 import com.github.javaparser.ast.type.Type;
 import com.google.gson.Gson;
@@ -21,9 +23,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
 import org.stackanvil.packetforge.generator.Artifacts;
+import org.stackanvil.packetforge.generator.analysis.Analyzer;
 import org.stackanvil.packetforge.generator.schema.CodecAst;
 import org.stackanvil.packetforge.generator.schema.Schema;
-import org.stackanvil.packetforge.generator.schema.SchemaGraph;
 
 public final class Emitter {
     private static final String PACKAGE = "org.stackanvil.packetforge.protocol";
@@ -61,43 +63,15 @@ public final class Emitter {
             Map<String, PayloadApi.PayloadType> payloadTypes,
             Map<String, String> modelNames) {}
 
-    public Report emit(
-            Path output,
-            Map<String, String> provenance,
-            int protocol,
-            List<Schema.Registration> registrations,
-            Map<String, Schema.Model> allModels)
+    public Report emit(Path output, Map<String, String> provenance, int protocol, Analyzer.Result result)
             throws IOException {
-        return emit(output, provenance, protocol, registrations, allModels, List.of());
-    }
-
-    public Report emit(
-            Path output,
-            Map<String, String> provenance,
-            int protocol,
-            List<Schema.Registration> registrations,
-            Map<String, Schema.Model> allModels,
-            List<Schema.Dispatch> dispatches)
-            throws IOException {
-        return emit(output, provenance, protocol, registrations, allModels, dispatches, Map.of());
-    }
-
-    public Report emit(
-            Path output,
-            Map<String, String> provenance,
-            int protocol,
-            List<Schema.Registration> registrations,
-            Map<String, Schema.Model> allModels,
-            List<Schema.Dispatch> dispatches,
-            Map<String, List<Schema.RegistryGap>> registryGaps)
-            throws IOException {
-        var selection = new SchemaGraph(allModels, dispatches).select(registrations);
+        var selection = result.selection();
         var payloadApi = new PayloadApi(selection.dispatches());
         var modelNames = new ModelNames(payloadApi, selection.models());
         var models = modelNames.models(selection.models());
         var selectedDispatches = modelNames.dispatches();
-        registrations = modelNames.registrations(registrations);
-        var publicModels = new TreeMap<>(allModels);
+        var registrations = modelNames.registrations(result.registrations());
+        var publicModels = new TreeMap<String, Schema.Model>();
         for (var model : models) publicModels.put(model.originalName(), model);
         if (Files.exists(output) && !Files.exists(output.resolve(".packetforge-output"))) {
             try (var contents = Files.list(output)) {
@@ -113,12 +87,11 @@ public final class Emitter {
         for (var model : models) writeJava(output, model.generatedName(), modelEmitter.emit(model));
         emitDispatches(output, selectedDispatches, payloadApi);
         var payloadEmitter = new PayloadJavaEmitter(models);
-        for (var table : selectedDispatches)
-            if (!table.registry().equals("DATA_COMPONENT_TYPE"))
-                writeJava(output, payloadApi.type(table.name()), payloadEmitter.emit(table, payloadApi));
-        for (var table : selectedDispatches)
+        for (var table : selectedDispatches) {
             if (table.registry().equals("DATA_COMPONENT_TYPE"))
                 writeJava(output, ComponentTypesEmitter.NAME, new ComponentTypesEmitter().emit(table));
+            else writeJava(output, payloadApi.type(table.name()), payloadEmitter.emit(table, payloadApi));
+        }
         emitRegistry(output, provenance.get("version"), protocol, registrations, publicModels);
         int count = (int)
                 registrations.stream().filter(Schema.Registration::supported).count();
@@ -130,7 +103,7 @@ public final class Emitter {
                 registrations,
                 models,
                 selectedDispatches,
-                new TreeMap<>(registryGaps),
+                new TreeMap<>(result.registryGaps()),
                 payloadApi.types(),
                 modelNames.names());
         Path reportFile = output.resolve("resources/packetforge/protocol.json");
@@ -210,7 +183,7 @@ public final class Emitter {
         String payload = components ? "?" : api.type(dispatch.name());
         String codec = "PacketCodec<" + payload + ">";
         String key = actions ? dispatch.key().type() : "Integer";
-        var entries = staticCallWithTypeArguments("java.util.Map", "ofEntries", List.of(key, codec));
+        var entries = CodecAst.entries(key, codec);
         for (var branch : dispatch.cases()) {
             Expression id = actions ? field(qualified(key), branch.key()) : integer(Integer.parseInt(branch.key()));
             Expression value;
@@ -277,7 +250,7 @@ public final class Emitter {
                         classType("Entry").setDiamondOperator(),
                         key,
                         literal(registration.name()),
-                        classLiteral(registration.generatedClass()),
+                        new ClassExpr(type(registration.generatedClass())),
                         registrationCodec(registration, models)));
         }
         declaration.addFieldWithInitializer(
@@ -296,7 +269,7 @@ public final class Emitter {
     }
 
     private static Expression literal(String value) {
-        return value == null ? nullValue() : string(value);
+        return value == null ? new NullLiteralExpr() : string(value);
     }
 
     private static void contextTypes(ClassOrInterfaceDeclaration declaration, List<String> flags) {
@@ -333,13 +306,13 @@ public final class Emitter {
         var root = models.get(rule.allowedModel());
         Expression[] values =
                 root.fields().stream().map(f -> call(name("v"), f.name())).toArray(Expression[]::new);
-        var adapter = staticCallWithTypeArguments(
-                "WireCodecs",
-                "mapped",
-                List.of(fallback.generatedName(), root.generatedName()),
-                field(qualified(fallback.generatedName()), "CODEC"),
-                lambda("v", object(root.generatedName(), values)),
-                lambda("v", object(fallback.generatedName(), values)));
+        var adapter = expression(
+                "WireCodecs.<$0,$1>mapped($2, v -> $3, v -> $4)",
+                type(fallback.generatedName()),
+                type(root.generatedName()),
+                CodecAst.model(fallback.generatedName()),
+                object(root.generatedName(), values),
+                object(fallback.generatedName(), values));
         return staticCall("WireCodecs", "selected", predicate, codec, adapter);
     }
 

@@ -85,6 +85,9 @@ class LoginQueryAnalyzerTest {
         for (String source : List.of(
                 QUERY.replace("bytes.skipBytes(count)", "bytes.skipBytes(count - 1)"),
                 QUERY.replace("count <= 7", "count < 7"),
+                QUERY.replace("discard(channel, bytes)", "discard(bytes, channel)"),
+                QUERY.replace("new Discarded(channel)", "new Discarded(other)"),
+                QUERY.replace("new IllegalArgumentException", "new IllegalStateException"),
                 QUERY.replace("buffer.readVarInt()", "buffer.readInt()"),
                 QUERY.replace("target.writeIdentifier(this.payload.id())", "target.writeUtf(this.payload.id())"),
                 QUERY.replace("return discard(channel, bytes)", "return knownOrUnknown(channel, bytes)"))) {

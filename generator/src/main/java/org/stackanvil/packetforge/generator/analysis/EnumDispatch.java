@@ -3,6 +3,7 @@ package org.stackanvil.packetforge.generator.analysis;
 import static org.stackanvil.packetforge.generator.source.SourceIndex.Unsupported;
 
 import com.github.javaparser.ast.body.*;
+import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.stmt.Statement;
 import java.util.*;
 import java.util.function.Function;
@@ -58,6 +59,12 @@ record EnumDispatch(
         var fields = new ArrayList<>(header);
         fields.add(new Field(field, javaType, wire, wire));
         return List.copyOf(fields);
+    }
+
+    static Expression decoder(EnumConstantDeclaration constant) {
+        if (constant.getArguments().size() != 1)
+            throw new Unsupported("Expected one decoder for " + constant.getNameAsString());
+        return constant.getArgument(0);
     }
 
     private static final AstPattern CAPTURE = AstPattern.statement("this.$field = $value;");

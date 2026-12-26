@@ -151,7 +151,7 @@ final class ImperativeTypes {
     private Wire simpleValueType(String name) {
         return switch (name) {
             case "Component" -> TextWire.component(false);
-            case "Tag" -> CodecRules.bufferField("TAG");
+
             case "VecDelta" -> new MovementDeltaAnalyzer(analyzer).value();
             default -> BufferOperations.forType(name);
         };
@@ -191,8 +191,7 @@ final class ImperativeTypes {
     private Wire namedValueType(String name) {
         var target = analyzer.index.source(name, source);
         if (target.declaration() instanceof EnumDeclaration) {
-            Model enumeration = analyzer.model(target.name());
-            return Wires.ordinal(enumeration);
+            return EnumDiscriminator.resolve(analyzer, target.name()).wire();
         }
         try {
             return analyzer.codec(new FieldAccessExpr(new NameExpr(target.name()), "STREAM_CODEC"), target);

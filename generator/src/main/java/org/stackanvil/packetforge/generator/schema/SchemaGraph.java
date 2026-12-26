@@ -32,6 +32,8 @@ public final class SchemaGraph {
     private final List<Dispatch> tableOrder;
     private final JavaReferences javaReferences;
     private final Map<SchemaReference, Set<SchemaReference>> edges = new HashMap<>();
+    // Only complete transitive closures can be reused by later packet roots.
+    private final Set<SchemaReference> verified = new HashSet<>();
 
     public SchemaGraph(Map<String, Model> models, List<Dispatch> dispatches) {
         modelsById = Map.copyOf(models);
@@ -50,7 +52,7 @@ public final class SchemaGraph {
 
     public String missing(Registration registration) {
         try {
-            walk(roots(registration));
+            verified.addAll(walk(roots(registration), verified));
             return "";
         } catch (Unsupported failure) {
             return failure.getMessage();
@@ -60,7 +62,7 @@ public final class SchemaGraph {
     public Selection select(List<Registration> registrations) {
         Set<SchemaReference> roots = new LinkedHashSet<>();
         for (var registration : registrations) if (registration.supported()) roots.addAll(roots(registration));
-        Set<SchemaReference> selected = walk(roots);
+        Set<SchemaReference> selected = walk(roots, Set.of());
         Map<String, Model> models = new TreeMap<>();
         for (var reference : selected)
             if (reference instanceof SchemaReference.Model type) {
@@ -77,12 +79,12 @@ public final class SchemaGraph {
         return edges.computeIfAbsent(reference, this::collect);
     }
 
-    private Set<SchemaReference> walk(Set<SchemaReference> roots) {
+    private Set<SchemaReference> walk(Set<SchemaReference> roots, Set<SchemaReference> known) {
         Set<SchemaReference> visited = new HashSet<>();
         var pending = new ArrayDeque<>(roots);
         while (!pending.isEmpty()) {
             var reference = pending.removeFirst();
-            if (!visited.add(reference)) continue;
+            if (known.contains(reference) || !visited.add(reference)) continue;
             dependencies(reference).stream().sorted(ORDER).forEach(pending::addLast);
         }
         return Set.copyOf(visited);
@@ -112,7 +114,7 @@ public final class SchemaGraph {
                 Model model = model(type);
                 for (var field : model.fields()) {
                     add(references, field.read());
-                    add(references, field.write());
+                    if (field.write() != field.read()) add(references, field.write());
                 }
                 if (model.program() != null) {
                     references.addAll(javaReferences.collect(model.program().decode()));
@@ -151,6 +153,11 @@ public final class SchemaGraph {
         wire.kind()
                 .references(WireShape.Kind.DISPATCH)
                 .forEach(ref -> references.add(new SchemaReference.Dispatch(ref.name())));
+        wire.kind().references(WireShape.Kind.MODEL).forEach(ref -> {
+            var model = modelsById.get(ref.name());
+            if (model != null) references.add(new SchemaReference.Model(model.generatedName()));
+            else throw new Unsupported("Unresolved source model: " + ref.name());
+        });
         references.addAll(javaReferences.type(wire.type()));
         references.addAll(javaReferences.collect(wire.codec()));
     }

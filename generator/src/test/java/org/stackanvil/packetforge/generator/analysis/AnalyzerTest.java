@@ -102,7 +102,8 @@ class AnalyzerTest {
             """;
         source("TestPacket", body);
         Analyzer analyzer = new Analyzer(temporary.resolve("sources"));
-        var registrations = analyzer.analyze();
+        var result = analyzer.analyze();
+        var registrations = result.registrations();
         assertTrue(registrations.get(2).supported(), registrations.get(2).reason());
         assertEquals(
                 List.of("FIRST", "SECOND"),
@@ -110,7 +111,11 @@ class AnalyzerTest {
                         .map(Schema.DispatchCase::key)
                         .toList());
         source("TestPacket", body.replace("return TestPacket.Kind.SECOND", "return TestPacket.Kind.FIRST"));
-        assertFalse(new Analyzer(temporary.resolve("sources")).analyze().get(2).supported());
+        assertFalse(new Analyzer(temporary.resolve("sources"))
+                .analyze()
+                .registrations()
+                .get(2)
+                .supported());
     }
 
     @Test
@@ -135,23 +140,35 @@ class AnalyzerTest {
             }
             """;
         source("TestPacket", body);
-        var entry = new Analyzer(temporary.resolve("sources")).analyze().get(2);
+        var entry = new Analyzer(temporary.resolve("sources"))
+                .analyze()
+                .registrations()
+                .get(2);
         assertTrue(entry.supported(), entry.reason());
         source("TestPacket", body.replace("implements TestPacket.Asset", ""));
-        assertFalse(new Analyzer(temporary.resolve("sources")).analyze().get(2).supported());
+        assertFalse(new Analyzer(temporary.resolve("sources"))
+                .analyze()
+                .registrations()
+                .get(2)
+                .supported());
         source(
                 "TestPacket",
                 body.replace(
                         "record Texture(Identifier id) implements TestPacket.Asset {",
                         "record Texture(Identifier id) implements TestPacket.Asset { public Identifier id() { return transform(this.id); }"));
-        assertFalse(new Analyzer(temporary.resolve("sources")).analyze().get(2).supported());
+        assertFalse(new Analyzer(temporary.resolve("sources"))
+                .analyze()
+                .registrations()
+                .get(2)
+                .supported());
     }
 
     @Test
     void retainsWireIdsAcrossBundleAndUnsupportedPacketsAndCompilesUsableCode() throws Exception {
         fixture();
         Analyzer analyzer = new Analyzer(temporary.resolve("sources"));
-        var registrations = analyzer.analyze();
+        var result = analyzer.analyze();
+        var registrations = result.registrations();
         assertEquals(
                 List.of(0, 1, 2),
                 registrations.stream().map(Schema.Registration::id).toList());
@@ -160,13 +177,7 @@ class AnalyzerTest {
                 registrations.stream().map(Schema.Registration::supported).toList());
         assertTrue(registrations.get(1).reason().contains("control flow"));
         assertEquals("minecraft:test", registrations.get(2).name());
-        var report = new Emitter()
-                .emit(
-                        temporary.resolve("generated"),
-                        Map.of("version", "fixture"),
-                        777,
-                        registrations,
-                        analyzer.models);
+        var report = new Emitter().emit(temporary.resolve("generated"), Map.of("version", "fixture"), 777, result);
         assertEquals(2, report.generatedRegistrations());
         var compiler = ToolProvider.getSystemJavaCompiler();
         Path classes = temporary.resolve("classes");
@@ -223,7 +234,7 @@ class AnalyzerTest {
                 void write(FriendlyByteBuf out) { out.writeInt(this.value); }
             }
             """);
-        var entries = new Analyzer(temporary.resolve("sources")).analyze();
+        var entries = new Analyzer(temporary.resolve("sources")).analyze().registrations();
         assertFalse(entries.get(2).supported());
         assertTrue(entries.get(2).reason().contains("wire types differ"));
         source("TestPacket", """
@@ -234,10 +245,11 @@ class AnalyzerTest {
             }
             """);
         Analyzer narrowed = new Analyzer(temporary.resolve("sources"));
-        var registrations = narrowed.analyze();
+        var result = narrowed.analyze();
+        var registrations = result.registrations();
         assertTrue(registrations.get(2).supported(), registrations.get(2).reason());
         Path generated = temporary.resolve("narrowed");
-        new Emitter().emit(generated, Map.of("version", "fixture"), 777, registrations, narrowed.models);
+        new Emitter().emit(generated, Map.of("version", "fixture"), 777, result);
         var compiler = ToolProvider.getSystemJavaCompiler();
         Path classes = temporary.resolve("narrowed-classes");
         Files.createDirectories(classes);

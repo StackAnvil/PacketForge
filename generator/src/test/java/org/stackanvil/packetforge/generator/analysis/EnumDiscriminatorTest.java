@@ -26,11 +26,12 @@ class EnumDiscriminatorTest {
     }
 
     private EnumDiscriminator read(Fixture fixture, String expression) {
-        return EnumDiscriminator.read(
-                fixture.analyzer(),
-                StaticJavaParser.parseExpression(expression).asMethodCallExpr(),
-                "input",
-                fixture.source());
+        return EnumDiscriminator.tag(
+                        fixture.analyzer(),
+                        StaticJavaParser.parseStatement("Kind tag = " + expression + ";"),
+                        "input",
+                        fixture.source())
+                .discriminator();
     }
 
     @Test

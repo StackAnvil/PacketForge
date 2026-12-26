@@ -73,6 +73,34 @@ class CodecRulesTest {
     }
 
     @Test
+    void boundedMethodsAndFactoriesAgreeWithoutInventingAByteArrayWriterLimit() throws Exception {
+        var fixture = fixture();
+        var buffers = fixture.analyzer().buffers;
+        var source = fixture.source();
+        var bytes = match(fixture, "ByteBufCodecs.byteArray(LIMIT)").orElseThrow();
+        assertEquals(bytes, buffers.read(StaticJavaParser.parseExpression("buf.readByteArray(LIMIT)"), "buf", source));
+        assertThrows(
+                Unsupported.class,
+                () -> buffers.write(
+                        StaticJavaParser.parseExpression("buf.writeByteArray(this.data, LIMIT)")
+                                .asMethodCallExpr(),
+                        "buf",
+                        "data",
+                        bytes,
+                        source));
+        var text = match(fixture, "ByteBufCodecs.stringUtf8(LIMIT)").orElseThrow();
+        assertEquals(
+                text,
+                buffers.write(
+                        StaticJavaParser.parseExpression("buf.writeUtf(this.data, LIMIT)")
+                                .asMethodCallExpr(),
+                        "buf",
+                        "data",
+                        text,
+                        source));
+    }
+
+    @Test
     void matchesNestedFactoriesAndCollectionsByWholeCall() throws Exception {
         var fixture = fixture();
         var optional = match(fixture, "ByteBufCodecs.optional(ByteBufCodecs.stringUtf8(LIMIT))")

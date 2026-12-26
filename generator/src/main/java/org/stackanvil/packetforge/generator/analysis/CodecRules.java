@@ -32,50 +32,6 @@ final class CodecRules {
         return Map.entry(field, new Wire(type, JavaAst.expression(codec), shape));
     }
 
-    private static final Map<String, Wire> BUFFER_FIELDS = Map.ofEntries(
-            constant("TAG", "org.stackanvil.packetforge.commons.NbtTag", "NbtCodecs.TAG", "NBT"),
-            constant("TRUSTED_TAG", "org.stackanvil.packetforge.commons.NbtTag", "NbtCodecs.TRUSTED_TAG", "NBT"),
-            constant(
-                    "COMPOUND_TAG",
-                    "org.stackanvil.packetforge.commons.NbtTag.Compound",
-                    "NbtCodecs.COMPOUND",
-                    "NBT_COMPOUND"),
-            constant(
-                    "TRUSTED_COMPOUND_TAG",
-                    "org.stackanvil.packetforge.commons.NbtTag.Compound",
-                    "NbtCodecs.compound(Integer.MAX_VALUE,512,false)",
-                    "NBT_COMPOUND"),
-            constant(
-                    "OPTIONAL_COMPOUND_TAG",
-                    "java.util.Optional<org.stackanvil.packetforge.commons.NbtTag.Compound>",
-                    "NbtCodecs.OPTIONAL_COMPOUND",
-                    "optional<NBT_COMPOUND>"),
-            constant("OPTIONAL_VAR_INT", "java.util.OptionalInt", "WireCodecs.OPTIONAL_VAR_INT", "OPTIONAL_VAR_INT"),
-            constant(
-                    "X509_XDH_PUBLIC_KEY",
-                    "java.security.PublicKey",
-                    "CryptoCodecs.XDH_PUBLIC_KEY",
-                    "X509_XDH_PUBLIC_KEY"),
-            constant("PUBLIC_KEY", "java.security.PublicKey", "CryptoCodecs.PUBLIC_KEY", "PUBLIC_KEY"),
-            constant("X509_RSA_PUBLIC_KEY", "java.security.PublicKey", "CryptoCodecs.PUBLIC_KEY", "PUBLIC_KEY"),
-            constant(
-                    "GAME_PROFILE_PROPERTIES",
-                    "java.util.List<org.stackanvil.packetforge.commons.ProfileProperty>",
-                    "WireCodecs.list(ProfileProperty.CODEC,16)",
-                    "list<PROFILE_PROPERTY>"),
-            constant(
-                    "RGB_COLOR",
-                    "int",
-                    "WireCodecs.of(b -> 0xff000000 | b.readUnsignedMedium(), (b,v) -> b.writeMedium(v))",
-                    "RGB_COLOR"),
-            constant("ROTATION_BYTE", "float", "VectorCodecs.ROTATION_BYTE", "ROTATION_BYTE"),
-            constant("VECTOR3F", "org.stackanvil.packetforge.commons.FloatVector3", "VectorCodecs.FLOAT", "VECTOR3F"),
-            constant(
-                    "QUATERNIONF",
-                    "org.stackanvil.packetforge.commons.Quaternion",
-                    "VectorCodecs.QUATERNION",
-                    "QUATERNIONF"),
-            constant("BIT_SET", "java.util.BitSet", "WireCodecs.BIT_SET", "BIT_SET"));
     private static final Map<String, Wire> DOMAIN_FIELDS = Map.ofEntries(
             Map.entry("net.minecraft.resources.Identifier.STREAM_CODEC", scalar("Identifier")),
             Map.entry("net.minecraft.core.UUIDUtil.STREAM_CODEC", scalar("UUID")),
@@ -98,15 +54,11 @@ final class CodecRules {
                     "OPTIONAL_BLOCK_STATE_ID"),
             Map.entry(
                     "net.minecraft.network.syncher.EntityDataSerializers.OPTIONAL_UNSIGNED_INT_CODEC",
-                    BUFFER_FIELDS.get("OPTIONAL_VAR_INT")));
+                    BufferOperations.field("OPTIONAL_VAR_INT")));
 
     static Wire constant(String owner, String field) {
         if (!owner.equals("net.minecraft.network.codec.ByteBufCodecs")) return DOMAIN_FIELDS.get(owner + "." + field);
-        return bufferField(field);
-    }
-
-    static Wire bufferField(String field) {
-        return BUFFER_FIELDS.getOrDefault(field, BufferOperations.field(field));
+        return BufferOperations.field(field);
     }
 
     private record Rule(AstPattern pattern, Function<Operands, Wire> lower) {}
@@ -115,52 +67,56 @@ final class CodecRules {
         return new Rule(AstPattern.expression(pattern), lower);
     }
 
-    private static Rule bounded(String name, BufferOperations.Bounded op) {
-        return rule("ByteBufCodecs." + name + "($$max)", m -> op.factory().apply(m.limit()));
-    }
-
     private static final String UNBOUNDED = "Integer.MAX_VALUE";
-    private static final List<Rule> RULES = List.of(
-            bounded("stringUtf8", BufferOperations.Bounded.UTF),
-            bounded("byteArray", BufferOperations.Bounded.BYTES),
-            rule("ByteBufCodecs.fixedSizeByteArray($$max)", m -> fixedBytes(m.limit())),
-            rule("ByteBufCodecs.fixedBitSet($$max)", m -> fixedBits(m.limit())),
-            rule(
-                    "ByteBufCodecs.lenientJson($$max)",
-                    m -> new Wire(
-                            "com.google.gson.JsonElement",
-                            JavaAst.staticCall("JsonCodecs", "json", CodecAst.number(m.limit())),
-                            "JSON")),
-            rule("ByteBufCodecs.registry($$key)", Operands::registry),
-            rule("ByteBufCodecs.holderRegistry($$key)", Operands::registry),
-            rule(
-                    "ByteBufCodecs.holderSet($$key)",
-                    m -> new Wire(
-                            "org.stackanvil.packetforge.commons.HolderSet",
-                            JavaAst.qualified("WireCodecs.HOLDER_SET"),
-                            "HOLDER_SET:" + m.expr("key"))),
-            rule("ByteBufCodecs.holder($$key,$$inner)", Operands::holder),
-            rule("ByteBufCodecs.optionalTagCodec($$quota)", Operands::optionalTag),
-            rule("ByteBufCodecs.optional($$inner)", Operands::optional),
-            rule("ByteBufCodecs.either($$left,$$right)", m -> either(m.wire("left"), m.wire("right"))),
-            rule("ByteBufCodecs.map($$factory,$$key,$$value)", m -> m.map(UNBOUNDED)),
-            rule("ByteBufCodecs.map($$factory,$$key,$$value,$$max)", m -> m.map(m.limit())),
-            rule("ByteBufCodecs.collection($$factory,$$inner)", m -> m.collection(UNBOUNDED)),
-            rule("ByteBufCodecs.collection($$factory,$$inner,$$max)", m -> m.collection(m.limit())),
-            rule("StreamCodec.unit($$value)", m -> Wires.UNIT),
-            rule("ResourceKey.streamCodec($$registry)", m -> scalar("Identifier")),
-            rule("$$inner.cast()", Operands::inner),
-            rule("$$inner.apply(ByteBufCodecs::optional)", Operands::optional),
-            rule("$$inner.apply(ByteBufCodecs.list())", m -> container("list", m.inner(), UNBOUNDED)),
-            rule("$$inner.apply(ByteBufCodecs.list($$max))", m -> container("list", m.inner(), m.limit())),
-            rule("$$inner.apply(ByteBufCodecs.fixedSizeList($$max))", m -> fixedList(m.inner(), m.limit())),
-            rule("$$inner.apply(ByteBufCodecs.collection($$factory))", m -> m.collection(UNBOUNDED)),
-            rule("$$inner.apply(ByteBufCodecs.collection($$factory,$$max))", m -> m.collection(m.limit())),
-            rule("$$inner.apply(ByteBufCodecs.lengthPrefixed($$max))", m -> length(m.inner(), m.limit())),
-            rule(
-                    "$$inner.apply(ByteBufCodecs.registryFriendlyLengthPrefixed($$max))",
-                    m -> length(m.inner(), m.limit())),
-            rule("$$inner.apply(ByteBufCodecs.fromCodec($$ops,$$domain))", Operands::converted));
+    private static final List<Rule> RULES = rules();
+
+    private static List<Rule> rules() {
+        var rules = new java.util.ArrayList<Rule>();
+        for (var op : BufferOperations.BOUNDED)
+            rules.add(rule(
+                    "ByteBufCodecs." + op.factoryName() + "($$max)",
+                    m -> op.factory().apply(m.limit())));
+        rules.addAll(List.of(
+                rule("ByteBufCodecs.fixedSizeByteArray($$max)", m -> fixedBytes(m.limit())),
+                rule("ByteBufCodecs.fixedBitSet($$max)", m -> fixedBits(m.limit())),
+                rule(
+                        "ByteBufCodecs.lenientJson($$max)",
+                        m -> new Wire(
+                                "com.google.gson.JsonElement",
+                                JavaAst.staticCall("JsonCodecs", "json", CodecAst.number(m.limit())),
+                                "JSON")),
+                rule("ByteBufCodecs.registry($$key)", Operands::registry),
+                rule("ByteBufCodecs.holderRegistry($$key)", Operands::registry),
+                rule(
+                        "ByteBufCodecs.holderSet($$key)",
+                        m -> new Wire(
+                                "org.stackanvil.packetforge.commons.HolderSet",
+                                JavaAst.qualified("WireCodecs.HOLDER_SET"),
+                                "HOLDER_SET:" + m.expr("key"))),
+                rule("ByteBufCodecs.holder($$key,$$inner)", Operands::holder),
+                rule("ByteBufCodecs.optionalTagCodec($$quota)", Operands::optionalTag),
+                rule("ByteBufCodecs.optional($$inner)", Operands::optional),
+                rule("ByteBufCodecs.either($$left,$$right)", m -> either(m.wire("left"), m.wire("right"))),
+                rule("ByteBufCodecs.map($$factory,$$key,$$value)", m -> m.map(UNBOUNDED)),
+                rule("ByteBufCodecs.map($$factory,$$key,$$value,$$max)", m -> m.map(m.limit())),
+                rule("ByteBufCodecs.collection($$factory,$$inner)", m -> m.collection(UNBOUNDED)),
+                rule("ByteBufCodecs.collection($$factory,$$inner,$$max)", m -> m.collection(m.limit())),
+                rule("StreamCodec.unit($$value)", m -> Wires.UNIT),
+                rule("ResourceKey.streamCodec($$registry)", m -> scalar("Identifier")),
+                rule("$$inner.cast()", Operands::inner),
+                rule("$$inner.apply(ByteBufCodecs::optional)", Operands::optional),
+                rule("$$inner.apply(ByteBufCodecs.list())", m -> container("list", m.inner(), UNBOUNDED)),
+                rule("$$inner.apply(ByteBufCodecs.list($$max))", m -> container("list", m.inner(), m.limit())),
+                rule("$$inner.apply(ByteBufCodecs.fixedSizeList($$max))", m -> fixedList(m.inner(), m.limit())),
+                rule("$$inner.apply(ByteBufCodecs.collection($$factory))", m -> m.collection(UNBOUNDED)),
+                rule("$$inner.apply(ByteBufCodecs.collection($$factory,$$max))", m -> m.collection(m.limit())),
+                rule("$$inner.apply(ByteBufCodecs.lengthPrefixed($$max))", m -> length(m.inner(), m.limit())),
+                rule(
+                        "$$inner.apply(ByteBufCodecs.registryFriendlyLengthPrefixed($$max))",
+                        m -> length(m.inner(), m.limit())),
+                rule("$$inner.apply(ByteBufCodecs.fromCodec($$ops,$$domain))", Operands::converted)));
+        return List.copyOf(rules);
+    }
 
     static void initializeCounts(Map<String, Integer> counts) {
         for (var rule : RULES) counts.put(rule.pattern.describe(), 0);

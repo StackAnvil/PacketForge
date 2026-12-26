@@ -26,10 +26,10 @@ class LinearWireProjectionTest {
             }
             """.formatted(reader, writer));
         var analyzer = new Analyzer(temporary);
-        return new LinearWireProjection(analyzer)
-                .lower(
-                        StaticJavaParser.parseExpression("Packet.codec(Value::write, Value::new)"),
-                        analyzer.index.source("example.Value"));
+        var source = analyzer.index.source("example.Value");
+        var methods = CodecMethods.resolve(
+                StaticJavaParser.parseExpression("Packet.codec(Value::write, Value::new)"), source);
+        return new LinearWireProjection(analyzer).lower(methods, source);
     }
 
     @Test

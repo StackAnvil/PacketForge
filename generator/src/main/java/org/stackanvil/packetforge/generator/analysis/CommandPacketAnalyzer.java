@@ -119,8 +119,7 @@ record CommandPacketAnalyzer(Analyzer analyzer) {
                 List.of(
                         new Field("entries", "List<" + entry.name() + ">", entries, entries),
                         new Field("rootIndex", "int", root, root)),
-                List.of(JavaAst.expressionStatement(
-                        JavaAst.staticCall("CommandTreeCodecs", "validate", JavaAst.name("entries")))));
+                List.of(JavaAst.statement("CommandTreeCodecs.validate(entries);")));
     }
 
     // The branch flags define each stub's role. Follow the selected codecs instead of guessing class names.
@@ -138,10 +137,7 @@ record CommandPacketAnalyzer(Analyzer analyzer) {
             }
         }
         """)
-                .require(
-                        reader.getBody().orElseThrow(),
-                        AstPattern.parameters(reader, "input", "flags"),
-                        "Unknown registry-backed command stub");
+                .requireMethod(reader, "Unknown registry-backed command stub", "input", "flags");
         if (!reader.getType().isClassOrInterfaceType()
                 || !stubs.type("Stub").isClassOrInterfaceType()
                 || !analyzer.index
@@ -168,7 +164,8 @@ record CommandPacketAnalyzer(Analyzer analyzer) {
                                 + suggestions.type() + ">>",
                         CodecAst.factory(
                                 "list",
-                                JavaAst.staticCall("CommandTreeCodecs", "node", arguments.codec(), suggestions.codec()),
+                                JavaAst.expression(
+                                        "CommandTreeCodecs.node($0,$1)", arguments.codec(), suggestions.codec()),
                                 CodecAst.unbounded()),
                         "command-nodes<" + arguments.shape() + "," + suggestions.shape() + ">"));
     }

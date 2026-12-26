@@ -1,8 +1,6 @@
 package org.stackanvil.packetforge.generator.schema;
 
-import com.github.javaparser.JavaParser;
-import com.github.javaparser.ParseResult;
-import com.github.javaparser.ParserConfiguration;
+import com.github.javaparser.ParseProblemException;
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.FieldAccessExpr;
@@ -15,14 +13,13 @@ import java.util.HashSet;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import org.stackanvil.packetforge.generator.source.JavaAst;
 import org.stackanvil.packetforge.generator.source.SourceIndex.Unsupported;
 
 /** Resolves generated schema symbols in Java fragments at the IR boundary. String values are never scanned. */
 final class JavaReferences {
     private static final String GENERATED = "org.stackanvil.packetforge.protocol.";
     private static final String TABLES = GENERATED + "GeneratedWireCodecs";
-    private final JavaParser parser =
-            new JavaParser(new ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.BLEEDING_EDGE));
     private final Set<String> modelNames;
     private final Map<String, Set<SchemaReference>> cache = new HashMap<>();
 
@@ -31,15 +28,12 @@ final class JavaReferences {
     }
 
     Set<SchemaReference> type(String source) {
-        return cache.computeIfAbsent("type:" + source, ignored -> collect(parsed(parser.parseType(source), source)));
-    }
-
-    private Node parsed(ParseResult<? extends Node> result, String source) {
-        if (!result.isSuccessful()) {
-            throw new Unsupported("Cannot parse generated schema Java: "
-                    + result.getProblems().getFirst().getMessage() + "; fragment: " + source);
+        try {
+            return cache.computeIfAbsent(source, name -> collect(JavaAst.type(name)));
+        } catch (ParseProblemException failure) {
+            throw new Unsupported(
+                    "Cannot parse generated schema Java: " + failure.getMessage() + "; fragment: " + source);
         }
-        return result.getResult().orElseThrow();
     }
 
     Set<SchemaReference> collect(Node node) {

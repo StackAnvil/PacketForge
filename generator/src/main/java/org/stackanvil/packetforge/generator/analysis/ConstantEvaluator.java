@@ -39,15 +39,8 @@ record ConstantEvaluator(Analyzer analyzer) {
                             .filter(e -> e.getNameAsString().equals(constant.getNameAsString()))
                             .findFirst()
                             .orElseThrow(() -> new Unsupported("Unknown enum constant: " + constant));
-                    var constructors = enumeration.getConstructors();
                     return evaluator.integer(
-                            new EnumCodecAnalyzer(analyzer)
-                                    .constructorField(
-                                            constructors,
-                                            entry.getArguments(),
-                                            access.getNameAsString(),
-                                            new HashSet<>()),
-                            owner);
+                            ObjectProjection.enumField(enumeration, entry, access.getNameAsString()), owner);
                 }
             }
             var owner = analyzer.index.source(access.getScope().toString(), source);

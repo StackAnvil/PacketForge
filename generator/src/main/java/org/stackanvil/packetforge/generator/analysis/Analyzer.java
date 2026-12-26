@@ -11,6 +11,7 @@ import java.nio.file.Path;
 import java.util.*;
 import org.stackanvil.packetforge.generator.schema.CodecAst;
 import org.stackanvil.packetforge.generator.schema.Schema.*;
+import org.stackanvil.packetforge.generator.schema.SchemaGraph;
 import org.stackanvil.packetforge.generator.schema.WireShape;
 import org.stackanvil.packetforge.generator.source.JavaAst;
 import org.stackanvil.packetforge.generator.source.SourceIndex;
@@ -19,20 +20,12 @@ import org.stackanvil.packetforge.generator.source.SourceIndex;
 public final class Analyzer {
     public record Result(
             List<Registration> registrations,
-            Map<String, Model> models,
-            List<Dispatch> dispatches,
+            SchemaGraph.Selection selection,
             Map<String, List<RegistryGap>> registryGaps,
             Map<String, Integer> ruleCounts) {}
 
     public static Result analyze(Path sources) throws IOException {
-        var analyzer = new Analyzer(sources);
-        var registrations = analyzer.analyze();
-        return new Result(
-                registrations,
-                Map.copyOf(analyzer.models),
-                List.copyOf(analyzer.dispatches.values()),
-                new TreeMap<>(analyzer.registryGaps),
-                Collections.unmodifiableMap(analyzer.ruleCounts));
+        return new Analyzer(sources).analyze();
     }
 
     final Map<String, Integer> ruleCounts = new TreeMap<>();
@@ -54,7 +47,8 @@ public final class Analyzer {
     Analyzer(Path sources) {
         root = sources;
         CodecRules.initializeCounts(ruleCounts);
-        for (var rule : ModelExtractor.Rule.values()) ruleCounts.put(rule.counter(), 0);
+        for (String layout : List.of("specialized", "declarative", "composite", "enum", "program", "projection"))
+            ruleCounts.put("layout." + layout, 0);
         for (String rule : List.of("special.command", "special.actions", "special.loginQuery")) ruleCounts.put(rule, 0);
         index = new SourceIndex(sources);
         buffers = new BufferOperations(this);
@@ -64,8 +58,17 @@ public final class Analyzer {
         composites = new CompositeAnalyzer(this);
     }
 
-    List<Registration> analyze() throws IOException {
-        return new ProtocolRegistrations(this).collect(root);
+    Result analyze() throws IOException {
+        var entries = new ProtocolRegistrations(this).collect(root);
+        var graph = new SchemaGraph(models, List.copyOf(dispatches.values()));
+        var registrations = entries.stream()
+                .map(entry -> entry.supported() ? entry.resolve(entry.generatedClass(), graph.missing(entry)) : entry)
+                .toList();
+        return new Result(
+                registrations,
+                graph.select(registrations),
+                Map.copyOf(registryGaps),
+                Collections.unmodifiableMap(new TreeMap<>(ruleCounts)));
     }
 
     final BufferOperations buffers;

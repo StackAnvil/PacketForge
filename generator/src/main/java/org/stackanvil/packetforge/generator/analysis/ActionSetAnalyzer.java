@@ -11,7 +11,6 @@ import java.util.*;
 import org.stackanvil.packetforge.generator.minecraft.MinecraftNames;
 import org.stackanvil.packetforge.generator.schema.CodecAst;
 import org.stackanvil.packetforge.generator.schema.Schema.*;
-import org.stackanvil.packetforge.generator.schema.Wires;
 import org.stackanvil.packetforge.generator.source.AstPattern;
 import org.stackanvil.packetforge.generator.source.JavaAst;
 import org.stackanvil.packetforge.generator.source.SourceIndex;
@@ -58,20 +57,15 @@ record ActionSetAnalyzer(Analyzer analyzer) {
     }
 
     private record Shape(
-            EnumDeclaration enumeration,
-            SourceIndex.Source enumSource,
-            SourceIndex.Source builderSource,
-            String readerField,
-            String writerField) {}
+            EnumDiscriminator type, SourceIndex.Source builderSource, String readerField, String writerField) {}
 
     ModelLayout lower(Expression codec, SourceIndex.Source source, String generated) {
         var methods = CodecMethods.member(codec, source, analyzer.index);
         if (!methods.constructor()) throw new Unsupported("Expected a packet buffer constructor");
         var shape = inspect(methods, source);
-        String enumName = shape.enumSource().name();
-        var cases = actions(shape.enumeration(), shape.enumSource(), shape.builderSource());
-        var enumModel = analyzer.model(enumName);
-        Wire key = Wires.ordinal(enumModel);
+        String enumName = shape.type().name();
+        var cases = actions(shape.type(), shape.builderSource());
+        Wire key = shape.type().wire();
         String table = "dispatch_" + Integer.toUnsignedString((enumName + "#action-set").hashCode());
         Wire implementation = EnumDispatch.register(
                 analyzer,
@@ -104,24 +98,18 @@ record ActionSetAnalyzer(Analyzer analyzer) {
                 JavaAst.expressionStatement(bindings.write(mask, "output", actions)),
                 JavaAst.expressionStatement(
                         bindings.write(entryCodec, "output", JavaAst.call(JavaAst.name("value"), "entries"))));
-        var bodies = new FlowAnalyzer(List.of("actions", "entries"), bindings).lower(decoder, encoder);
+        new FlowAnalyzer(List.of("actions", "entries"), bindings).verify(decoder, encoder);
         return ModelLayout.program(
                 List.of(
                         new Field("actions", "EnumSet<" + enumName + ">", mask, mask),
                         new Field("entries", "List<" + source.name() + ".Entry>", list, list)),
-                new Program(
-                        bodies.reader(),
-                        bodies.writer(),
-                        List.of(mask.shape(), "UUID_CODEC", implementation.shape()),
-                        List.of()));
+                new Program(decoder, encoder, List.of(mask.shape(), "UUID_CODEC", implementation.shape()), List.of()));
     }
 
     private Shape inspect(CodecMethods methods, SourceIndex.Source source) {
         var bindings = methods.verify(READ, WRITE, "action mask and entries");
         String enumName = bindings.resolvedType("Action", analyzer.index, source);
-        var enumSource = analyzer.index.source(enumName);
-        if (!(enumSource.declaration() instanceof EnumDeclaration enumeration))
-            throw new Unsupported("Action mask target is not an enum");
+        var type = EnumDiscriminator.resolve(analyzer, enumName);
         var entryFactory = source.method(bindings.name("factory"), 1);
         if (!entryFactory.isStatic()) throw new Unsupported("Action entry factory must be static");
         var entry = ENTRY_FACTORY.requireMethod(
@@ -134,15 +122,15 @@ record ActionSetAnalyzer(Analyzer analyzer) {
         var builderSource = analyzer.index.source(entry.resolvedType("Builder", analyzer.index, source));
         String readerField = entry.name("reader"), writerField = entry.name("writer");
         verifyBuilder(builderSource);
-        EnumDispatch.captures(enumeration, "id", readerField, writerField);
-        return new Shape(enumeration, enumSource, builderSource, readerField, writerField);
+        EnumDispatch.captures(type.declaration(), "id", readerField, writerField);
+        return new Shape(type, builderSource, readerField, writerField);
     }
 
-    private List<DispatchCase> actions(
-            EnumDeclaration enumeration, SourceIndex.Source enumSource, SourceIndex.Source builderSource) {
+    private List<DispatchCase> actions(EnumDiscriminator type, SourceIndex.Source builderSource) {
+        var enumSource = type.source();
         String enumName = enumSource.name();
         List<DispatchCase> cases = new ArrayList<>();
-        for (var constant : enumeration.getEntries()) {
+        for (var constant : type.declaration().getEntries()) {
             if (constant.getArguments().size() != 3
                     || !(constant.getArgument(0) instanceof IntegerLiteralExpr id)
                     || id.asNumber().intValue() != cases.size()

@@ -206,7 +206,7 @@ class RegistrySchemaTest {
                 static Object STREAM_CODEC = StreamCodec.composite(RecursiveValue.STREAM_CODEC, SecondPacket::value, SecondPacket::new);
             }
             """);
-        var registrations = analyzer.analyze();
+        var registrations = analyzer.analyze().registrations();
         assertEquals(
                 java.util.List.of(false, false),
                 registrations.stream().map(Schema.Registration::supported).toList());

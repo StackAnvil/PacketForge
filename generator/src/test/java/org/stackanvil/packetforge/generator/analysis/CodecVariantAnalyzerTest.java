@@ -66,10 +66,10 @@ class CodecVariantAnalyzerTest {
         return new Analyzer(temporary.resolve("sources"));
     }
 
-    private URLClassLoader compile(Analyzer analyzer, List<Schema.Registration> registrations) throws Exception {
+    private URLClassLoader compile(Analyzer.Result result) throws Exception {
         Path generated = temporary.resolve("generated"), classes = temporary.resolve("classes");
         Files.createDirectories(classes);
-        new Emitter().emit(generated, Map.of("version", "fixture"), 777, registrations, analyzer.models);
+        new Emitter().emit(generated, Map.of("version", "fixture"), 777, result);
         var compiler = ToolProvider.getSystemJavaCompiler();
         String classpath = String.join(
                 java.io.File.pathSeparator,
@@ -100,7 +100,8 @@ class CodecVariantAnalyzerTest {
     @Test
     void namedFieldsProduceDifferentUsablePacketTypesWithReservedWireIds() throws Exception {
         Analyzer analyzer = fixture(false, false);
-        var registrations = analyzer.analyze();
+        var result = analyzer.analyze();
+        var registrations = result.registrations();
         assertTrue(registrations.stream().allMatch(Schema.Registration::supported));
         assertEquals(
                 List.of(0, 1),
@@ -113,7 +114,7 @@ class CodecVariantAnalyzerTest {
                 analyzer.models
                         .get("net.minecraft.network.protocol.game.VariantPacket#SMALL_STREAM_CODEC")
                         .sourceCodecField());
-        try (var loader = compile(analyzer, registrations)) {
+        try (var loader = compile(result)) {
             PacketRegistry registry =
                     (PacketRegistry) loader.loadClass("org.stackanvil.packetforge.protocol.GeneratedProtocol")
                             .getMethod("registry")
@@ -144,9 +145,10 @@ class CodecVariantAnalyzerTest {
     @Test
     void generatedModifiersRecheckTheSameContextForEachOperation() throws Exception {
         Analyzer analyzer = fixture(true, false);
-        var registrations = analyzer.analyze();
+        var result = analyzer.analyze();
+        var registrations = result.registrations();
         assertTrue(registrations.stream().allMatch(Schema.Registration::supported), registrations.toString());
-        try (var loader = compile(analyzer, registrations)) {
+        try (var loader = compile(result)) {
             Class<?> protocol = loader.loadClass("org.stackanvil.packetforge.protocol.GeneratedProtocol"),
                     context = loader.loadClass("org.stackanvil.packetforge.protocol.GeneratedProtocol$Context");
             var allow = new java.util.concurrent.atomic.AtomicBoolean(false);
@@ -182,7 +184,8 @@ class CodecVariantAnalyzerTest {
     @Test
     void unknownModifierOperationsAndMissingNamedFieldsStayUnsupported() throws Exception {
         Analyzer analyzer = fixture(true, true);
-        var registrations = analyzer.analyze();
+        var result = analyzer.analyze();
+        var registrations = result.registrations();
         assertFalse(registrations.getFirst().supported());
         assertTrue(registrations.getLast().supported());
         assertEquals(1, registrations.getLast().id());

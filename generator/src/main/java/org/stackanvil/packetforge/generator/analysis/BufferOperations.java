@@ -35,18 +35,76 @@ final class BufferOperations {
             "NBT_COMPOUND_NULLABLE");
 
     // Each bounded operation owns its default, field alias and explicit-limit factory.
-    record Bounded(String operation, String field, String limit, java.util.function.Function<String, Wire> factory) {
-        static final Bounded UTF = new Bounded("Utf", "STRING_UTF8", "32767", Wires::string);
+    record Bounded(
+            String operation,
+            String field,
+            String factoryName,
+            String limit,
+            boolean writerLimit,
+            java.util.function.Function<String, Wire> factory) {
+        static final Bounded UTF = new Bounded("Utf", "STRING_UTF8", "stringUtf8", "32767", true, Wires::string);
         static final Bounded BYTES = new Bounded(
                 "ByteArray",
                 "BYTE_ARRAY",
+                "byteArray",
                 "Integer.MAX_VALUE",
+                false,
                 max -> new Wire("byte[]", CodecAst.factory("byteArray", CodecAst.number(max)), "byteArray"));
     }
 
-    private static final List<Bounded> BOUNDED = List.of(Bounded.UTF, Bounded.BYTES);
+    static final List<Bounded> BOUNDED = List.of(Bounded.UTF, Bounded.BYTES);
+
+    private static final Map<String, String> READERS = new HashMap<>(), WRITERS = new HashMap<>();
+
+    private static void containerRule(String kind, String reader, String writer) {
+        READERS.put(reader, kind);
+        WRITERS.put(writer, kind);
+    }
+
+    private static void field(String name, String type, String codec) {
+        field(name, type, codec, name);
+    }
+
+    private static void field(String name, String type, String codec, String shape) {
+        FIELDS.put(name, new Wire(type, JavaAst.expression(codec), shape));
+    }
 
     static {
+        field("TAG", "org.stackanvil.packetforge.commons.NbtTag", "NbtCodecs.TAG", "NBT");
+        field("TRUSTED_TAG", "org.stackanvil.packetforge.commons.NbtTag", "NbtCodecs.TRUSTED_TAG", "NBT");
+        field(
+                "COMPOUND_TAG",
+                "org.stackanvil.packetforge.commons.NbtTag.Compound",
+                "NbtCodecs.COMPOUND",
+                "NBT_COMPOUND");
+        field(
+                "TRUSTED_COMPOUND_TAG",
+                "org.stackanvil.packetforge.commons.NbtTag.Compound",
+                "NbtCodecs.compound(Integer.MAX_VALUE,512,false)",
+                "NBT_COMPOUND");
+        field(
+                "OPTIONAL_COMPOUND_TAG",
+                "java.util.Optional<org.stackanvil.packetforge.commons.NbtTag.Compound>",
+                "NbtCodecs.OPTIONAL_COMPOUND",
+                "optional<NBT_COMPOUND>");
+        field("OPTIONAL_VAR_INT", "java.util.OptionalInt", "WireCodecs.OPTIONAL_VAR_INT");
+        field("X509_XDH_PUBLIC_KEY", "java.security.PublicKey", "CryptoCodecs.XDH_PUBLIC_KEY");
+        field("PUBLIC_KEY", "java.security.PublicKey", "CryptoCodecs.PUBLIC_KEY");
+        FIELDS.put("X509_RSA_PUBLIC_KEY", field("PUBLIC_KEY"));
+        field(
+                "GAME_PROFILE_PROPERTIES",
+                "java.util.List<org.stackanvil.packetforge.commons.ProfileProperty>",
+                "WireCodecs.list(ProfileProperty.CODEC,16)",
+                "list<PROFILE_PROPERTY>");
+        field("RGB_COLOR", "int", "WireCodecs.of(b -> 0xff000000 | b.readUnsignedMedium(), (b,v) -> b.writeMedium(v))");
+        field("ROTATION_BYTE", "float", "VectorCodecs.ROTATION_BYTE");
+        field("VECTOR3F", "org.stackanvil.packetforge.commons.FloatVector3", "VectorCodecs.FLOAT");
+        field("QUATERNIONF", "org.stackanvil.packetforge.commons.Quaternion", "VectorCodecs.QUATERNION");
+        field("BIT_SET", "java.util.BitSet", "WireCodecs.BIT_SET");
+        TYPES.put("Tag", field("TAG"));
+        containerRule("optional", "Optional", "Optional");
+        containerRule("nullable", "Nullable", "Nullable");
+        containerRule("list", "List", "Collection");
         for (var op : BOUNDED) {
             var standard = op.factory.apply(op.limit);
             SCALARS.put(op.operation, standard);
@@ -137,7 +195,7 @@ final class BufferOperations {
         if (count == 0) return SCALARS.get(name);
         if (count == 1)
             for (var op : BOUNDED)
-                if (name.equals(op.operation) && (offset == 0 || op == Bounded.UTF))
+                if (name.equals(op.operation) && (offset == 0 || op.writerLimit))
                     return op.factory.apply(analyzer.integer(call.getArgument(offset), source));
         return null;
     }
@@ -196,8 +254,7 @@ final class BufferOperations {
                 || !call.getNameAsString().startsWith("read"))
             throw new Unsupported("Read invokes a helper or transform: " + shortText(call));
         String operation = call.getNameAsString().substring(4);
-        Wire simple = operation(operation, call, 0, source);
-        if (simple != null) return simple;
+
         if (operation.equals("ById")
                 && call.getArguments().size() == 1
                 && call.getArgument(0) instanceof FieldAccessExpr lookup) {
@@ -217,20 +274,16 @@ final class BufferOperations {
         if (operation.equals("Enum")
                 && call.getArguments().size() == 1
                 && call.getArgument(0) instanceof ClassExpr type) {
-            Model enumeration = analyzer.model(index.resolve(type.getTypeAsString(), source));
-            if (enumeration.constants().isEmpty()) throw new Unsupported("readEnum target is not an enum");
-            return Wires.ordinal(enumeration);
+            return EnumDiscriminator.resolve(analyzer, index.resolve(type.getTypeAsString(), source))
+                    .wire();
         }
-        return compound(operation, call, 0, source);
+        return resolveOperation(operation, call, 0, source);
     }
 
-    private static final Map<String, String> READERS =
-            Map.of("Optional", "optional", "Nullable", "nullable", "List", "list");
-    private static final Map<String, String> WRITERS =
-            Map.of("Optional", "optional", "Nullable", "nullable", "Collection", "list");
-
     // Read takes codec functions directly. Write prefixes them with the value being sent.
-    private Wire compound(String operation, MethodCallExpr call, int offset, SourceIndex.Source source) {
+    private Wire resolveOperation(String operation, MethodCallExpr call, int offset, SourceIndex.Source source) {
+        Wire simple = operation(operation, call, offset, source);
+        if (simple != null) return simple;
         boolean writing = offset == 1;
         int count = call.getArguments().size() - offset;
         java.util.function.Function<Expression, Wire> resolve = e -> function(e, source, writing);
@@ -250,7 +303,11 @@ final class BufferOperations {
             MethodCallExpr writer,
             String output,
             SourceIndex.Source source) {
-        var decoded = read(reader, input, source);
+        return pair(name, type, read(reader, input, source), writer, output, source);
+    }
+
+    Field pair(
+            String name, String type, Wire decoded, MethodCallExpr writer, String output, SourceIndex.Source source) {
         var encoded = write(writer, output, name, decoded, source);
         if (!decoded.type().equals(encoded.type()) || !decoded.kind().equals(encoded.kind()))
             throw new Unsupported("Reader/writer wire types differ for " + name);
@@ -303,12 +360,12 @@ final class BufferOperations {
                 || !directField(call.getArgument(0)).equals(field))
             throw new Unsupported("Writer does not serialize the matching field directly: " + shortText(call));
         String operation = call.getNameAsString().substring(5);
-        Wire simple = operation(operation, call, 1, source);
-        if (simple != null) return simple.shape().equals(PHYSICAL.get(read.shape())) ? read : simple;
+
         if (operation.equals("Enum")
                 && call.getArguments().size() == 1
                 && read.kind().is(WireShape.Kind.ENUM)) return read;
-        return compound(operation, call, 1, source);
+        var encoded = resolveOperation(operation, call, 1, source);
+        return encoded.shape().equals(PHYSICAL.get(read.shape())) ? read : encoded;
     }
 
     private Wire enumWriter(MethodCallExpr call, Wire read) {
@@ -381,11 +438,9 @@ final class BufferOperations {
                         null,
                         "getSerializedName"),
                 enumeration);
-        var constructors = entries.getConstructors();
         List<Expression> names = new ArrayList<>();
         for (var constant : entries.getEntries()) {
-            Expression name = new EnumCodecAnalyzer(analyzer)
-                    .constructorField(constructors, constant.getArguments(), nameField, new HashSet<>());
+            Expression name = ObjectProjection.enumField(entries, constant, nameField);
             if (!(name instanceof StringLiteralExpr)) throw new Unsupported("Enum name is not a literal");
             names.add(name);
         }

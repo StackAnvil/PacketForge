@@ -99,9 +99,6 @@ final class SequenceFlow {
         if (!packed
                 && !(last instanceof DoStmt)
                 && reader.findFirst(ArrayCreationExpr.class).isEmpty()) return Optional.empty();
-        // Compare codec identities on copies. The program itself still holds semantic transfers.
-        reader = JavaFlowEmitter.render(reader.clone());
-        writer = JavaFlowEmitter.render(writer.clone());
         var fixed = FIXED_READ.match(reader);
         if (fixed.isPresent()) {
             var pair = FIXED_WRITE.require(writer, fixed.get(), "Fixed bytes writer changed");

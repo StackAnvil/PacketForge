@@ -74,8 +74,7 @@ record PolymorphicConstructorAnalyzer(Analyzer analyzer) {
     private DispatchCase payloadCase(
             EnumDispatch layout, String contents, SourceIndex.Source source, EnumConstantDeclaration constant) {
         int count = layout.header().size();
-        if (constant.getArguments().size() != 1
-                || !(constant.getArgument(0) instanceof MethodReferenceExpr reference)
+        if (!(EnumDispatch.decoder(constant) instanceof MethodReferenceExpr reference)
                 || !reference.getIdentifier().equals("new"))
             throw new Unsupported("Unknown polymorphic enum constructor");
         var enumSource = layout.type().source();

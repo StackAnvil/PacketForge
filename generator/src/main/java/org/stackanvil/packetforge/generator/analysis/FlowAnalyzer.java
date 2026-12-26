@@ -6,7 +6,9 @@ import com.github.javaparser.ast.expr.*;
 import com.github.javaparser.ast.stmt.*;
 import java.util.*;
 import org.stackanvil.packetforge.generator.flow.CodecFlow;
+import org.stackanvil.packetforge.generator.flow.SymbolicExecution;
 import org.stackanvil.packetforge.generator.source.JavaAst;
+import org.stackanvil.packetforge.generator.source.SourceIndex;
 import org.stackanvil.packetforge.generator.source.SourceIndex.Unsupported;
 
 /** Lower statements in evaluation order. Only sequence rules need to inspect both loop bodies together. */
@@ -20,11 +22,15 @@ final class FlowAnalyzer {
         this.fields = fields;
     }
 
-    JavaFlowEmitter.Bodies lower(BlockStmt reader, BlockStmt writer) {
+    void verify(BlockStmt reader, BlockStmt writer) {
         var summary = SequenceFlow.match(reader, writer, fields);
         var input = new Body(false).analyze(reader, summary);
         var output = new Body(true).analyze(writer, summary);
-        return bindings.emit(new CodecFlow.Program<>(input, output));
+        try {
+            SymbolicExecution.verify(new CodecFlow(input, output));
+        } catch (SymbolicExecution.Mismatch failure) {
+            throw new SourceIndex.InvalidLayout(failure);
+        }
     }
 
     private static Unsupported unknown(Object node) {
@@ -52,26 +58,24 @@ final class FlowAnalyzer {
             buffer = parent.buffer;
         }
 
-        List<Instruction<Statement>> analyze(BlockStmt body, Optional<SequenceFlow.Summary> summary) {
+        List<Step> analyze(BlockStmt body, Optional<SequenceFlow.Summary> summary) {
             var statements = body.getStatements();
             int prefixLength = summary.map(s -> writing ? s.writerPrefix() : s.readerPrefix())
                     .orElse(statements.size());
-            var program = new ArrayList<Instruction<Statement>>();
+
             for (var statement : statements.subList(0, prefixLength)) {
                 if (!writing
                         && statement instanceof ReturnStmt result
                         && statement == body.getStatement(statements.size() - 1))
                     construct(result.getExpression().orElseThrow(() -> unknown(statement)));
                 else step(statement);
-                program.add(new Instruction<>(effects, List.of(statement)));
-                effects.clear();
             }
             summary.ifPresent(sequence -> {
                 var aggregate = new Variable(String.join(",", sequence.fields()), true);
                 Step transfer = writing ? new Write(sequence.port(), aggregate) : new Read(aggregate, sequence.port());
-                program.add(new Instruction<>(List.of(transfer), statements.subList(prefixLength, statements.size())));
+                effects.add(transfer);
             });
-            return program;
+            return effects;
         }
 
         List<Step> steps(Statement statement) {
@@ -299,9 +303,7 @@ final class FlowAnalyzer {
                     && call.getArguments().isEmpty()) return new Variable(method, true);
             if (method.equals("clamp")
                     && scope.equals(JavaAst.name("Math"))
-                    && call.getArguments().size() == 3
-                    && literalBound(call.getArgument(1))
-                    && literalBound(call.getArgument(2)))
+                    && call.getArguments().size() == 3)
                 return new Clamp(value(call.getArgument(0)), bound(call.getArgument(1)), bound(call.getArgument(2)));
             if (method.equals("empty") && call.getArguments().isEmpty()) return new Constant(null);
             if (method.equals("of") && call.getArguments().isEmpty()) return new Constant(List.of());
@@ -318,18 +320,13 @@ final class FlowAnalyzer {
         }
 
         private Number bound(Expression value) {
-            if (value instanceof UnaryExpr negative)
+            if (value instanceof UnaryExpr negative
+                    && negative.getOperator() == UnaryExpr.Operator.MINUS
+                    && negative.getExpression() instanceof LiteralExpr)
                 return -bound(negative.getExpression()).doubleValue();
             if (value instanceof DoubleLiteralExpr d) return d.asDouble();
             if (value instanceof IntegerLiteralExpr i) return i.asNumber();
             throw unknown(value);
-        }
-
-        boolean literalBound(Expression bound) {
-            return bound instanceof LiteralExpr
-                    || bound instanceof UnaryExpr negative
-                            && negative.getOperator() == UnaryExpr.Operator.MINUS
-                            && negative.getExpression() instanceof LiteralExpr;
         }
 
         Value helper(MethodCallExpr call) {

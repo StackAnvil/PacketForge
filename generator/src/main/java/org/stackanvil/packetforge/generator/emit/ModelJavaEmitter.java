@@ -90,7 +90,7 @@ final class ModelJavaEmitter {
 
     private Expression codec(Model model, String simple) {
         var codec = Emitter.codec(simple, decode(model, simple), encode(model));
-        return model.decodeFailure().isEmpty() ? codec : JavaAst.staticCall("WireCodecs", "skipDecodeFailures", codec);
+        return model.decodeFailure().isEmpty() ? codec : JavaAst.expression("WireCodecs.skipDecodeFailures($0)", codec);
     }
 
     private BlockStmt decode(Model model, String simple) {

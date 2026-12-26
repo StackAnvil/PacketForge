@@ -50,8 +50,7 @@ record EnumOperationAnalyzer(Analyzer analyzer) {
     private DispatchCase payload(
             SourceIndex.Source enumSource, String getter, String writer, EnumConstantDeclaration constant) {
         String enumName = enumSource.name();
-        if (constant.getArguments().size() != 1) throw new Unsupported("Unknown operation decoder arguments");
-        Expression argument = constant.getArgument(0);
+        var argument = EnumDispatch.decoder(constant);
         Wire payload;
         if (argument instanceof MethodReferenceExpr reference
                 && reference.getIdentifier().equals("new")) {

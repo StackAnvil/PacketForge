@@ -46,10 +46,7 @@ class FlowAnalyzerTest {
                 JavaFlowEmitter.Transfer.of(read.clone()).orElseThrow().port().shape());
         var unrelated = StaticJavaParser.parseExpression(read.toString()).asMethodCallExpr();
         assertTrue(JavaFlowEmitter.Transfer.of(unrelated).isEmpty());
-        assertTrue(read.getScope().isEmpty());
-        var runtime = JavaFlowEmitter.render(read.clone());
-        assertEquals(StaticJavaParser.parseExpression("WireCodecs.UNSIGNED_BYTE.decode(input)"), runtime);
-        assertTrue(JavaFlowEmitter.Transfer.of(runtime).isEmpty());
+        assertEquals(StaticJavaParser.parseExpression("WireCodecs.UNSIGNED_BYTE.decode(input)"), read);
     }
 
     @Test
@@ -226,7 +223,7 @@ class FlowAnalyzerTest {
 
     private static void check(List<String> fields, String reader, String writer) {
         new FlowAnalyzer(fields, new JavaFlowEmitter())
-                .lower(StaticJavaParser.parseBlock(reader), StaticJavaParser.parseBlock(writer));
+                .verify(StaticJavaParser.parseBlock(reader), StaticJavaParser.parseBlock(writer));
     }
 
     @Test

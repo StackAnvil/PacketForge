@@ -51,6 +51,15 @@ class CodecHeaderTest {
     }
 
     @Test
+    void preservesSourceTypeSpellingForParameterizedReads() throws Exception {
+        var read = CodecHeader.read(
+                        statement("Either<UUID, String> item = input.readEither();"),
+                        fixture().source())
+                .orElseThrow();
+        assertEquals("Either<UUID,String>", read.type());
+    }
+
+    @Test
     void verifiesMixedLocalAndDirectFieldHeadersInOrder() throws Exception {
         var fields = verify(
                 fixture(),

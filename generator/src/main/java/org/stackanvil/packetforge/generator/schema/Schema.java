@@ -20,6 +20,10 @@ public final class Schema {
             return new Wire(symbols.type(type()), symbols.expression(codec()), kind, projection);
         }
 
+        public Wire project(String origin) {
+            return new Wire(javaType, codec, kind, origin);
+        }
+
         public String type() {
             return javaType.toString();
         }

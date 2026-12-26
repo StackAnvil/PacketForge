@@ -63,15 +63,7 @@ public final class Main {
             throw new IllegalArgumentException("Output must be separate from sources, cache, and working directory");
         var result = Analyzer.analyze(input.sources());
         if (counts) result.ruleCounts().forEach((rule, n) -> System.out.printf("%6d  %s%n", n, rule));
-        var report = new Emitter()
-                .emit(
-                        output,
-                        input.provenance(),
-                        input.protocol(),
-                        result.registrations(),
-                        result.models(),
-                        result.dispatches(),
-                        result.registryGaps());
+        var report = new Emitter().emit(output, input.provenance(), input.protocol(), result);
         if (strict && report.generatedRegistrations() != report.totalRegistrations())
             throw new IllegalStateException(
                     "Unsupported packet codecs remain. Read resources/packetforge/protocol.json in " + output);

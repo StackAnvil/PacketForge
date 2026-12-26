@@ -22,6 +22,27 @@ class SchemaGraphTest {
     private static final Wire INT = new Wire("int", JavaAst.qualified("WireCodecs.VAR_INT"), "VAR_INT");
 
     @Test
+    void incompleteClosuresCannotMakeAnotherRootAppearValid() {
+        var a = model("A", field("b", wire("B")));
+        var b = model("B", field("a", wire("A")), field("broken", tableWire("missing")));
+        var graph = new SchemaGraph(Map.of("A", a, "B", b), List.of());
+        for (var name : List.of("A", "B", "A"))
+            assertEquals("Unresolved recursive codec table: missing", graph.missing(registration(name, null)));
+    }
+
+    @Test
+    void nestedModelReferencesKeepTheirSourceIdentityWithoutJavaSymbols() {
+        var value = new Wire("java.util.List<Object>", null, "list<model:Child>");
+        var root = model("Root", field("entries", value));
+        var request = registration("Root", null);
+        assertEquals(
+                "Unresolved source model: Child", new SchemaGraph(Map.of("Root", root), List.of()).missing(request));
+        var child = model("Child");
+        var graph = new SchemaGraph(Map.of("Root", root, "Child", child), List.of());
+        assertEquals(List.of(child, root), graph.select(List.of(request)).models());
+    }
+
+    @Test
     void nestedDispatchLinksDoNotDependOnAnEmittedCodecExpression() {
         var value = new Wire("java.util.List<Object>", null, "list<dispatch:actions>");
         var root = model("Root", field("entries", value));
@@ -176,7 +197,7 @@ class SchemaGraphTest {
                 new SchemaGraph(Map.of("Root", root), List.of()).missing(registration("Root", null)));
         root = model("Root", field("missing", wire("Missing")));
         var graph = new SchemaGraph(Map.of("Root", root), List.of());
-        assertEquals("Unresolved generated model: " + TYPES + "Missing", graph.missing(registration("Root", null)));
+        assertEquals("Unresolved source model: Missing", graph.missing(registration("Root", null)));
         assertThrows(SourceIndex.Unsupported.class, () -> graph.select(List.of(registration("Root", null))));
         Model conflict = new Model("Other", TYPES + "Root", List.of(), List.of(), true);
         assertEquals(

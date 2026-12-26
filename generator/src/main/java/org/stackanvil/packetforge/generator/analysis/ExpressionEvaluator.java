@@ -112,7 +112,11 @@ final class ExpressionEvaluator {
         var owner = analyzer.index.source(created.getType().getNameWithScope(), value.source());
         Map<String, Value> variables = new HashMap<>();
         variables.put("$this", value);
-        bindConstructor(owner, created.getArguments().stream().map(value::child).toList(), variables, new HashSet<>());
+        ObjectProjection.capture(
+                analyzer.index,
+                owner,
+                created.getArguments().stream().map(value::child).toList(),
+                variables);
         return new Value(created, owner, variables, List.of());
     }
 
@@ -120,53 +124,6 @@ final class ExpressionEvaluator {
         Map<String, Value> variables = new HashMap<>(value.variables());
         variables.put("$this", value);
         return variables;
-    }
-
-    private void bindConstructor(
-            SourceIndex.Source owner, List<Value> arguments, Map<String, Value> fields, Set<String> visited) {
-        if (!visited.add(owner.name() + ":" + arguments.size())) throw new Unsupported("Recursive codec constructor");
-        if (owner.declaration() instanceof RecordDeclaration record) {
-            if (record.getParameters().size() != arguments.size())
-                throw new Unsupported("Codec record constructor arity differs");
-            for (int i = 0; i < arguments.size(); i++)
-                fields.put("$field:" + record.getParameter(i).getNameAsString(), arguments.get(i));
-            return;
-        }
-        var constructors = owner.declaration().getConstructors().stream()
-                .filter(c -> c.getParameters().size() == arguments.size())
-                .toList();
-        if (constructors.isEmpty() && arguments.isEmpty()) return;
-        if (constructors.size() != 1) throw new Unsupported("Ambiguous static codec constructor: " + owner.name());
-        var constructor = constructors.getFirst();
-        Map<String, Value> variables = new HashMap<>(fields);
-        for (int i = 0; i < arguments.size(); i++)
-            variables.put(constructor.getParameter(i).getNameAsString(), arguments.get(i));
-        for (var statement : constructor.getBody().getStatements()) {
-            if (statement instanceof ExplicitConstructorInvocationStmt invocation) {
-                SourceIndex.Source parent = owner;
-                if (!invocation.isThis()) {
-                    if (!(owner.declaration() instanceof ClassOrInterfaceDeclaration clazz)
-                            || clazz.getExtendedTypes().size() != 1)
-                        throw new Unsupported("Unknown codec superclass constructor");
-                    parent = analyzer.index.source(
-                            clazz.getExtendedTypes().get(0).getNameWithScope(), owner);
-                }
-                bindConstructor(
-                        parent,
-                        invocation.getArguments().stream()
-                                .map(e -> new Value(e, owner, variables, List.of()))
-                                .toList(),
-                        fields,
-                        visited);
-            }
-            if (statement instanceof ExpressionStmt expression
-                    && expression.getExpression() instanceof AssignExpr assignment
-                    && assignment.getTarget() instanceof FieldAccessExpr target
-                    && target.getScope() instanceof ThisExpr)
-                fields.put(
-                        "$field:" + target.getNameAsString(),
-                        new Value(assignment.getValue(), owner, new HashMap<>(variables), List.of()));
-        }
     }
 
     Value accessor(Value receiver, String method) {

@@ -3,20 +3,9 @@ package org.stackanvil.packetforge.generator.analysis;
 import static org.stackanvil.packetforge.generator.source.SourceIndex.Unsupported;
 
 import com.github.javaparser.ast.body.CompactConstructorDeclaration;
-import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.RecordDeclaration;
-import com.github.javaparser.ast.expr.Expression;
-import com.github.javaparser.ast.expr.FieldAccessExpr;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.ObjectCreationExpr;
-import com.github.javaparser.ast.expr.VariableDeclarationExpr;
-import com.github.javaparser.ast.stmt.BlockStmt;
-import com.github.javaparser.ast.stmt.ExpressionStmt;
-import com.github.javaparser.ast.stmt.IfStmt;
-import com.github.javaparser.ast.stmt.ReturnStmt;
-import com.github.javaparser.ast.stmt.Statement;
-import com.github.javaparser.ast.stmt.ThrowStmt;
-import java.util.List;
 import org.stackanvil.packetforge.generator.source.AstPattern;
 import org.stackanvil.packetforge.generator.source.SourceIndex;
 
@@ -25,10 +14,19 @@ import org.stackanvil.packetforge.generator.source.SourceIndex;
  * The forwarding chain must discard exactly the remaining bytes and preserve their size check.
  */
 final class QueryPayloadFallback {
-    private static final AstPattern LENGTH = AstPattern.expression("$buffer.readableBytes()");
-    private static final AstPattern BOUNDS = AstPattern.expression("$length >= 0 && $$upper");
-    private static final AstPattern LIMIT = AstPattern.expression("$length <= $$limit");
-    private static final AstPattern SKIP = AstPattern.statement("$buffer.skipBytes($length);");
+    private static final AstPattern QUERY = AstPattern.statement("return $fallback($channel, $buffer);");
+    private static final AstPattern ANSWER = AstPattern.statement("return $fallback($buffer);");
+    private static final AstPattern BOUNDED = AstPattern.statement("""
+        {
+            int $length = $buffer.readableBytes();
+            if ($length >= 0 && $length <= $$limit) {
+                $buffer.skipBytes($length);
+                return $$discarded;
+            } else throw $$failure;
+        }
+        """);
+    private static final AstPattern CHANNEL = AstPattern.expression("new $Discarded($channel)");
+    private static final AstPattern SINGLETON = AstPattern.expression("$$owner.INSTANCE");
 
     private QueryPayloadFallback() {}
 
@@ -36,81 +34,32 @@ final class QueryPayloadFallback {
             Analyzer analyzer, MethodCallExpr payloadRead, boolean answer, SourceIndex.Source source) {
         if (payloadRead.getScope().isPresent()) throw new Unsupported("Query payload reader is not a local helper");
         var forwarding = source.method(payloadRead.getNameAsString(), 2);
-        var forwarded = AstPattern.returned(forwarding, Expression.class);
-        if (!forwarding.isStatic()
-                || !(forwarded instanceof MethodCallExpr unknown)
-                || unknown.getScope().isPresent()
-                || !unknown.getArguments().stream()
-                        .map(Object::toString)
-                        .toList()
-                        .equals(
-                                answer
-                                        ? List.of(forwarding.getParameter(1).getNameAsString())
-                                        : forwarding.getParameters().stream()
-                                                .map(p -> p.getNameAsString())
-                                                .toList()))
-            throw new Unsupported("Query payload reader has an additional layout");
-        var fallback = source.method(unknown.getNameAsString(), answer ? 1 : 2);
-        String buffer = fallback.getParameter(answer ? 0 : 1).getNameAsString();
-        var statements = fallback.getBody().orElseThrow().getStatements();
-        if (!fallback.isStatic()
-                || statements.size() != 2
-                || !(expression(statements.get(0)) instanceof VariableDeclarationExpr variables)
-                || variables.getVariables().size() != 1
-                || LENGTH.match(
-                                variables.getVariable(0).getInitializer().orElse(null),
-                                AstPattern.bindings().withName("buffer", buffer))
-                        .isEmpty()
-                || !(statements.get(1) instanceof IfStmt guard))
-            throw new Unsupported("Query fallback is not a bounded remaining-byte reader");
-        String length = variables.getVariable(0).getNameAsString();
-        var names = AstPattern.bindings().withName("length", length).withName("buffer", buffer);
-        var bounds = BOUNDS.match(guard.getCondition(), names)
-                .flatMap(match -> match.refine("upper", LIMIT))
-                .orElseThrow(() -> new Unsupported("Unknown query payload size bound"));
-        int limit = Integer.parseInt(analyzer.integer(bounds.expression("limit"), source));
+        if (!forwarding.isStatic()) throw new Unsupported("Query payload reader is not static");
+        var forwarded = (answer ? ANSWER : QUERY)
+                .requireMethod(forwarding, "Query payload reader has an additional layout", "channel", "buffer");
+        var fallback = source.method(forwarded.name("fallback"), answer ? 1 : 2);
+        if (!fallback.isStatic()) throw new Unsupported("Query fallback is not static");
+        var names = answer
+                ? AstPattern.parameters(fallback, "buffer")
+                : AstPattern.parameters(fallback, "channel", "buffer");
+        var match = BOUNDED.require(
+                fallback.getBody().orElseThrow(() -> new Unsupported("Missing query fallback")),
+                names,
+                "Query fallback is not a bounded remaining-byte reader");
+        if (!(match.expression("failure") instanceof ObjectCreationExpr failure)
+                || !failure.getTypeAsString().equals("IllegalArgumentException"))
+            throw new Unsupported("Query fallback does not reject oversized data");
+        int limit = Integer.parseInt(analyzer.integer(match.expression("limit"), source));
         if (limit < 0) throw new Unsupported("Negative query payload limit");
-        if (!(guard.getThenStmt() instanceof BlockStmt accepted)
-                || accepted.getStatements().size() != 2
-                || SKIP.match(accepted.getStatement(0), names).isEmpty()
-                || !(accepted.getStatement(1) instanceof ReturnStmt discarded))
-            throw new Unsupported("Query fallback does not discard exactly its remaining bytes");
-        verifyRejection(guard);
-        String discardedName = discardedType(analyzer, discarded, fallback, answer, source);
-        verifyDiscarded(analyzer, discardedName, answer);
+        var result = match.refine("discarded", answer ? SINGLETON : CHANNEL)
+                .orElseThrow(() -> new Unsupported("Unknown discarded query value"));
+        String discarded = answer
+                ? analyzer.index.resolve(result.expression("owner").toString(), source)
+                : result.resolvedType("Discarded", analyzer.index, source);
+        verifyDiscarded(analyzer, discarded, answer);
         String projection =
                 source.name() + "#discarded-query-data" + (answer ? ":includes-nullable-presence-byte" : "");
         return new RemainingBytes(Integer.toString(limit), projection);
-    }
-
-    private static void verifyRejection(IfStmt guard) {
-        Statement rejected =
-                guard.getElseStmt().orElseThrow(() -> new Unsupported("Query fallback has no size rejection"));
-        if (rejected instanceof BlockStmt block && block.getStatements().size() == 1) rejected = block.getStatement(0);
-        if (!(rejected instanceof ThrowStmt thrown)
-                || !(thrown.getExpression() instanceof ObjectCreationExpr failure)
-                || !failure.getTypeAsString().equals("IllegalArgumentException"))
-            throw new Unsupported("Query fallback does not reject oversized data");
-    }
-
-    private static String discardedType(
-            Analyzer analyzer,
-            ReturnStmt discarded,
-            MethodDeclaration fallback,
-            boolean answer,
-            SourceIndex.Source source) {
-        if (answer
-                && discarded.getExpression().orElse(null) instanceof FieldAccessExpr singleton
-                && singleton.getNameAsString().equals("INSTANCE"))
-            return analyzer.index.resolve(singleton.getScope().toString(), source);
-        if (!answer
-                && discarded.getExpression().orElse(null) instanceof ObjectCreationExpr value
-                && value.getArguments().size() == 1
-                && value.getArgument(0)
-                        .toString()
-                        .equals(fallback.getParameter(0).getNameAsString()))
-            return analyzer.index.resolve(value.getTypeAsString(), source);
-        throw new Unsupported("Unknown discarded query value");
     }
 
     private static void verifyDiscarded(Analyzer analyzer, String discardedName, boolean answer) {
@@ -133,10 +82,5 @@ final class QueryPayloadFallback {
                     || !analyzer.index.resolve(value.getTypeAsString(), source).equals(discardedName))
                 throw new Unsupported("Query answer singleton transforms its value");
         }
-    }
-
-    private static Expression expression(Statement statement) {
-        if (!(statement instanceof ExpressionStmt expression)) throw new Unsupported("Unknown query statement");
-        return expression.getExpression();
     }
 }

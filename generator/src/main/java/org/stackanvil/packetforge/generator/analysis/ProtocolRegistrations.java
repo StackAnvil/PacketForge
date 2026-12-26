@@ -11,7 +11,6 @@ import java.nio.file.Path;
 import java.util.*;
 import org.stackanvil.packetforge.generator.minecraft.MinecraftNames;
 import org.stackanvil.packetforge.generator.schema.Schema.*;
-import org.stackanvil.packetforge.generator.schema.SchemaGraph;
 import org.stackanvil.packetforge.generator.source.AstPattern;
 import org.stackanvil.packetforge.generator.source.SourceIndex;
 
@@ -141,11 +140,7 @@ final class ProtocolRegistrations {
         for (var registration : registrations)
             if (!keys.add(registration.state() + ":" + registration.flow() + ":" + registration.id()))
                 throw new Unsupported("Duplicate protocol registration");
-        var schemaGraph = new SchemaGraph(analyzer.models, List.copyOf(analyzer.dispatches.values()));
-        return registrations.stream()
-                .map(entry ->
-                        entry.supported() ? entry.resolve(entry.generatedClass(), schemaGraph.missing(entry)) : entry)
-                .toList();
+        return List.copyOf(registrations);
     }
 
     private void collectChain(Expression expression, String builder, List<MethodCallExpr> chain) {

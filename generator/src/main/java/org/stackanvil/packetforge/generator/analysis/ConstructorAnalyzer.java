@@ -34,15 +34,8 @@ final class ConstructorAnalyzer {
         List<Statement> guards = new ArrayList<>();
         while (!statements.isEmpty()
                 && statements.getLast() instanceof IfStmt guard
-                && guard.getElseStmt().isEmpty()) {
-            var thrown = guard.getThenStmt().isBlockStmt()
-                            && guard.getThenStmt().asBlockStmt().getStatements().size() == 1
-                    ? guard.getThenStmt().asBlockStmt().getStatement(0)
-                    : guard.getThenStmt();
-            if (!(thrown instanceof ThrowStmt throwing)
-                    || !(throwing.getExpression() instanceof ObjectCreationExpr creation)
-                    || !creation.getTypeAsString().equals("IllegalArgumentException")
-                    || !guard.findAll(MethodCallExpr.class).isEmpty()) break;
+                && isRejection(guard)
+                && guard.findFirst(MethodCallExpr.class).isEmpty()) {
             IfStmt copy = guard.clone();
             for (var access : new ArrayList<>(copy.findAll(FieldAccessExpr.class)))
                 if (access.getScope() instanceof ThisExpr) access.replace(new NameExpr(access.getNameAsString()));
@@ -81,43 +74,36 @@ final class ConstructorAnalyzer {
 
     List<Statement> recordGuards(SourceIndex.Source source, List<Field> fields) {
         if (!(source.declaration() instanceof RecordDeclaration record)) return List.of();
-        Set<String> names = fields.stream().map(Field::name).collect(java.util.stream.Collectors.toSet());
+        Set<String> names = new HashSet<>(), collections = new HashSet<>();
+        for (var field : fields) {
+            names.add(field.name());
+            if (field.read().type().startsWith("java.util.")) collections.add(field.name());
+        }
         List<Statement> guards = new ArrayList<>();
-        for (var member : record.getMembers())
-            if (member instanceof CompactConstructorDeclaration constructor)
-                for (var statement : constructor.getBody().getStatements()) {
-                    if (!(statement instanceof IfStmt guard)
-                            || guard.getElseStmt().isPresent()) continue;
-                    Statement body = guard.getThenStmt();
-                    if (body instanceof BlockStmt block && block.getStatements().size() == 1)
-                        body = block.getStatement(0);
-                    if (!(body instanceof ThrowStmt thrown)
-                            || !(thrown.getExpression() instanceof ObjectCreationExpr exception)
-                            || !exception.getTypeAsString().equals("IllegalArgumentException")) continue;
-                    if (guard.findAll(NameExpr.class).stream().anyMatch(n -> !names.contains(n.getNameAsString())))
-                        continue;
-                    if (guard.findAll(FieldAccessExpr.class).stream()
-                            .anyMatch(f -> !(f.getScope() instanceof ThisExpr))) continue;
-                    boolean unsafe = false;
-                    for (var call : guard.findAll(MethodCallExpr.class)) {
-                        if (!Set.of("size", "isEmpty").contains(call.getNameAsString())
-                                || !call.getArguments().isEmpty()
-                                || !(call.getScope().orElse(null) instanceof NameExpr name)) {
-                            unsafe = true;
-                            break;
-                        }
-                        var field = fields.stream()
-                                .filter(f -> f.name().equals(name.getNameAsString()))
-                                .findFirst()
-                                .orElse(null);
-                        if (field == null || !field.read().type().startsWith("java.util.")) {
-                            unsafe = true;
-                            break;
-                        }
-                    }
-                    if (!unsafe) guards.add(guard.clone());
-                }
+        for (var constructor : record.getCompactConstructors())
+            for (var statement : constructor.getBody().getStatements()) {
+                if (!(statement instanceof IfStmt guard) || !isRejection(guard)) continue;
+                if (guard.findFirst(NameExpr.class, n -> !names.contains(n.getNameAsString()))
+                        .isPresent()) continue;
+                if (guard.findFirst(FieldAccessExpr.class, f -> !(f.getScope() instanceof ThisExpr))
+                        .isPresent()) continue;
+                if (guard.findAll(MethodCallExpr.class).stream()
+                        .allMatch(call -> AstPattern.first(call, AstPattern.bindings(), SIZE, EMPTY)
+                                .filter(m -> collections.contains(m.name("field")))
+                                .isPresent())) guards.add(guard.clone());
+            }
         return List.copyOf(guards);
+    }
+
+    private static final AstPattern REJECT = AstPattern.statement("if ($$condition) throw $$failure;");
+    private static final AstPattern SIZE = AstPattern.expression("$field.size()");
+    private static final AstPattern EMPTY = AstPattern.expression("$field.isEmpty()");
+
+    private static boolean isRejection(IfStmt guard) {
+        return REJECT.match(guard)
+                .map(m -> m.expression("failure") instanceof ObjectCreationExpr error
+                        && error.getTypeAsString().equals("IllegalArgumentException"))
+                .orElse(false);
     }
 
     private static final AstPattern FIELD_GETTER = AstPattern.expression("$value.$field");

@@ -35,7 +35,7 @@ public final class CodecAst {
     }
 
     public static Expression lazy(Expression codec) {
-        return factory("lazy", lambda(List.of(), codec));
+        return expression("WireCodecs.lazy(() -> $0)", codec);
     }
 
     public static Expression table(String name) {
@@ -83,9 +83,13 @@ public final class CodecAst {
                 type(element), new NodeList<>(new ArrayCreationLevel()), new ArrayInitializerExpr(items));
     }
 
+    public static MethodCallExpr entries(String key, String value) {
+        return expression("java.util.Map.<$0,$1>ofEntries()", type(key), type(value))
+                .asMethodCallExpr();
+    }
+
     public static Expression dispatch(Wire key, List<DispatchCase> cases, Wire fallback) {
-        var entries = staticCallWithTypeArguments(
-                "java.util.Map", "ofEntries", List.of(key.javaType().boxed(), "PacketCodec<?>"));
+        var entries = entries(key.javaType().boxed(), "PacketCodec<?>");
         for (var branch : cases)
             entries.addArgument(staticCall(
                     "java.util.Map",
@@ -103,11 +107,10 @@ public final class CodecAst {
         if (key.kind().is(WireShape.Kind.ENUM)) return field(qualified(key.type()), branch.key());
         if (branch.key().startsWith("left:") || branch.key().startsWith("right:")) {
             String[] parts = branch.key().split(":", 2);
-            return staticCallWithTypeArguments(
-                    "org.stackanvil.packetforge.commons.Either",
-                    parts[0],
-                    List.of("Integer", "Integer"),
+            var either = expression(
+                    "org.stackanvil.packetforge.commons.Either.<Integer,Integer>left($0)",
                     integer(Integer.parseInt(parts[1])));
+            return either.asMethodCallExpr().setName(parts[0]);
         }
         return integer(Integer.parseInt(branch.key()));
     }
