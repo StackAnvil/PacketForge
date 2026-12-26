@@ -12,6 +12,7 @@ import com.github.javaparser.ast.expr.*;
 import com.github.javaparser.ast.visitor.ModifierVisitor;
 import com.github.javaparser.ast.visitor.Visitable;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -264,12 +265,7 @@ final class ImperativeTranslator extends ModifierVisitor<Void> {
         call.setArgument(
                 0,
                 JavaAst.lambda(
-                        "$packetforge_optional_value",
-                        JavaAst.call(
-                                wire.codec(),
-                                "encode",
-                                JavaAst.name(buffer),
-                                JavaAst.name("$packetforge_optional_value"))));
+                        "$packetforge_optional_value", encode(wire, JavaAst.name("$packetforge_optional_value"))));
         return call;
     }
 
@@ -426,11 +422,16 @@ final class ImperativeTranslator extends ModifierVisitor<Void> {
     }
 
     private Expression decode(Wire wire) {
-        return JavaAst.call(wire.codec(), "decode", JavaAst.name(buffer));
+        return transfer(wire, JavaAst.call(wire.codec(), "decode", JavaAst.name(buffer)));
     }
 
     private Expression encode(Wire wire, Expression value) {
-        return JavaAst.call(wire.codec(), "encode", JavaAst.name(buffer), value);
+        return transfer(wire, JavaAst.call(wire.codec(), "encode", JavaAst.name(buffer), value));
+    }
+
+    private MethodCallExpr transfer(Wire wire, MethodCallExpr call) {
+        call.setData(NormalizedFlow.WIRE, ImperativeContext.physical(wire.shape()));
+        return call;
     }
 
     @Override
@@ -497,6 +498,9 @@ final class ImperativeTranslator extends ModifierVisitor<Void> {
         if (knownCreation(owner, creation)) {
             super.visit(creation, ignored);
             creation.setType(knownCreationType(owner));
+            creation.setData(
+                    NormalizedFlow.COMPONENTS,
+                    creation.getArguments().size() == 2 ? List.of("x", "z") : List.of("x", "y", "z"));
             return creation;
         }
         Expression projected = projectedCreation(creation, owner);
@@ -548,8 +552,11 @@ final class ImperativeTranslator extends ModifierVisitor<Void> {
                     throw new Unsupported("Projected constructor omits wire field: " + field.name());
                 arguments.add((Expression) values.get(field.name()).accept(this, null));
             }
-            return JavaAst.object(
-                    model.generatedName(), arguments.toArray(com.github.javaparser.ast.expr.Expression[]::new));
+            var projected = JavaAst.object(model.generatedName(), arguments.toArray(Expression[]::new));
+            projected.setData(
+                    NormalizedFlow.COMPONENTS,
+                    model.fields().stream().map(Field::name).toList());
+            return projected;
         } catch (Unsupported projectionMissing) {
             return null;
         }

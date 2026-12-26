@@ -79,8 +79,14 @@ final class ProgramLowerer {
         if (!context.reads.equals(context.writes) || context.reads.isEmpty())
             throw new Unsupported(
                     "Imperative reader/writer wire operations differ: " + context.reads + " / " + context.writes);
-        List<Field> layout = layout();
-        return new Lowered(layout, program(layout, decode, encode, constructorMode));
+        try {
+            var bodies = new NormalizedFlow(List.copyOf(context.fields.keySet()), context.helperCode.values())
+                    .lower(decode, encode);
+            var layout = layout();
+            return new Lowered(layout, program(layout, bodies, constructorMode));
+        } catch (SymbolicExecution.OutsideSubset | JavaFlow.OutsideSubset problem) {
+            throw new Unsupported("Cannot verify serialization flow for " + context.source.name());
+        }
     }
 
     private Optional<Lowered> symbolic(
@@ -95,21 +101,16 @@ final class ProgramLowerer {
                         context.valueName,
                         constructorMode ? List.of() : List.copyOf(context.fields.keySet()))
                 .flatMap(flow -> {
+                    JavaFlowEmitter.Bodies bodies;
                     try {
-                        SymbolicExecution.verify(flow);
+                        bodies = JavaFlowEmitter.emit(flow, adapter::binding, context.generatedName);
                     } catch (SymbolicExecution.OutsideSubset ignored) {
                         return Optional.empty();
-                    } catch (SymbolicExecution.Mismatch failure) {
-                        throw new Unsupported(failure);
                     }
-                    var reader =
-                            new JavaFlowEmitter(adapter::binding, context.generatedName, false).block(flow.reader());
-                    var writer =
-                            new JavaFlowEmitter(adapter::binding, context.generatedName, true).block(flow.writer());
                     adapter.collectOperations(context.reads);
                     if (context.reads.isEmpty()) throw new Unsupported("No wire operations");
                     var layout = layout();
-                    return Optional.of(new Lowered(layout, program(layout, reader, writer, constructorMode)));
+                    return Optional.of(new Lowered(layout, program(layout, bodies, constructorMode)));
                 });
     }
 
@@ -215,7 +216,8 @@ final class ProgramLowerer {
                 .toList();
     }
 
-    private Program program(List<Field> layout, BlockStmt decode, BlockStmt encode, boolean constructorMode) {
+    private Program program(List<Field> layout, JavaFlowEmitter.Bodies bodies, boolean constructorMode) {
+        var decode = bodies.reader();
         BlockStmt programDecode = decode;
         if (constructorMode) {
             programDecode = new BlockStmt();
@@ -232,7 +234,8 @@ final class ProgramLowerer {
                     context.generatedName.substring(context.generatedName.lastIndexOf('.') + 1),
                     arguments.toArray(Expression[]::new))));
         }
-        return new Program(programDecode, encode, List.copyOf(context.reads), List.copyOf(context.helperCode.values()));
+        return new Program(
+                programDecode, bodies.writer(), List.copyOf(context.reads), List.copyOf(context.helperCode.values()));
     }
 
     private static Expression defaultValue(String type) {

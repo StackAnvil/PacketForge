@@ -18,7 +18,11 @@ final class SymbolicExecution {
 
     private record Bit(Input input, int mask) implements Decision {}
 
-    private record Tag(Input input, int value) implements Decision {}
+    private record Tag(Input input, Object value) implements Decision {}
+
+    private record Offset(Input input, int amount) {}
+
+    private record HighBits(Input input, int shift, boolean restored) {}
 
     private record Masked(Bit bit) {}
 
@@ -40,6 +44,7 @@ final class SymbolicExecution {
     }
 
     private final Map<Variable, Object> values = new HashMap<>();
+    private final Set<Input> splitWords = new HashSet<>();
     private final List<Input> stream = new ArrayList<>();
     private final List<Object> written = new ArrayList<>();
     private Map<Decision, Boolean> facts;
@@ -72,6 +77,7 @@ final class SymbolicExecution {
     private void run(CodecFlow flow) {
         values.clear();
         stream.clear();
+        splitWords.clear();
         written.clear();
         execute(flow.reader());
         values.keySet().removeIf(key -> !key.field());
@@ -81,7 +87,8 @@ final class SymbolicExecution {
         for (Input input : stream) {
             Object output = written.get(input.position());
             if (input.equals(output)) continue;
-            if (output instanceof Integer number && preservesDecisions(input, number)) continue;
+            if (output instanceof Integer number && !splitWords.contains(input) && preservesDecisions(input, number))
+                continue;
             if (output instanceof Boolean flag
                     && input.shape().equals("BOOL")
                     && flag.equals(facts.get(new Bit(input, 1)))) continue;
@@ -95,7 +102,7 @@ final class SymbolicExecution {
             if (!input.equals(entry.getKey().input())) continue;
             switch (entry.getKey()) {
                 case Tag tag -> {
-                    if (entry.getValue()) return number == tag.value();
+                    if (entry.getValue()) return Objects.equals(number, tag.value());
                 }
                 case Bit bit -> {
                     tested = true;
@@ -119,6 +126,7 @@ final class SymbolicExecution {
         for (var step : steps) {
             charge();
             switch (step) {
+                case Region region -> execute(region.effects());
                 case SetBits bits -> {
                     if (!(evaluate(bits.variable()) instanceof Integer number)) throw new OutsideSubset();
                     values.put(bits.variable(), number | bits.mask());
@@ -195,6 +203,17 @@ final class SymbolicExecution {
     private Object evaluate(Value value) {
         charge();
         return switch (value) {
+            case Product product -> {
+                Map<String, Object> parts = new HashMap<>();
+                for (int i = 0; i < product.parts().size(); i++)
+                    parts.put(product.names().get(i), evaluate(product.parts().get(i)));
+                yield parts;
+            }
+            case Member member -> {
+                if (!(evaluate(member.owner()) instanceof Map<?, ?> parts) || !parts.containsKey(member.name()))
+                    throw mismatch("unknown projected member " + member.name());
+                yield parts.get(member.name());
+            }
             case Variable variable -> {
                 if (!values.containsKey(variable)) throw new OutsideSubset();
                 yield values.get(variable);
@@ -215,12 +234,34 @@ final class SymbolicExecution {
         };
     }
 
+    private Object offset(Input input, int amount) {
+        return amount == 0 ? input : new Offset(input, amount);
+    }
+
     private Object binary(Binary expr) {
         Object left = evaluate(expr.left());
         Operator op = expr.operator();
         if (op == Operator.LOGICAL_AND) return test(left) && test(evaluate(expr.right()));
         if (op == Operator.LOGICAL_OR) return test(left) || test(evaluate(expr.right()));
         Object right = evaluate(expr.right());
+        if (right instanceof Integer n) {
+            if (op == Operator.ADD || op == Operator.SUB) {
+                int delta = op == Operator.ADD ? n : -n;
+                if (left instanceof Integer literal) return literal + delta;
+                if (left instanceof Input input) return offset(input, delta);
+                if (left instanceof Offset prior) return offset(prior.input(), prior.amount() + delta);
+            }
+            if (left instanceof Offset offset && (op == Operator.EQ || op == Operator.NE))
+                return matches(offset.input(), n - offset.amount()) == (op == Operator.EQ);
+            if (left instanceof Input input && op == Operator.USHR && n > 0 && n < 32) {
+                splitWords.add(input);
+                return new HighBits(input, n, false);
+            }
+            if (left instanceof HighBits bits && !bits.restored() && op == Operator.SHL && n == bits.shift())
+                return new HighBits(bits.input(), n, true);
+        }
+        if (op == Operator.OR && left instanceof Integer low && right instanceof HighBits high && high.restored())
+            return repack(high, low);
         if (left instanceof Input input
                 && right instanceof Integer mask
                 && op == Operator.AND
@@ -233,19 +274,7 @@ final class SymbolicExecution {
                 default -> throw new OutsideSubset();
             };
         }
-        if (op == Operator.EQ || op == Operator.NE) {
-            if (left instanceof Input || right instanceof Input) {
-                if (left instanceof Integer tag) return matches(right, tag) == (op == Operator.EQ);
-                if (right instanceof Integer tag) return matches(left, tag) == (op == Operator.EQ);
-                if (left instanceof Boolean || right instanceof Boolean)
-                    return (test(left) == test(right)) == (op == Operator.EQ);
-                if (left != null && right != null) throw new OutsideSubset();
-                if ((left == null ? right : left) instanceof Input input
-                        && input.shape().startsWith("nullable")) throw new OutsideSubset();
-            }
-            if (left instanceof Masked || right instanceof Masked) throw new OutsideSubset();
-            return Objects.equals(left, right) == (op == Operator.EQ);
-        }
+        if (op == Operator.EQ || op == Operator.NE) return equal(left, right) == (op == Operator.EQ);
         if (left instanceof Integer a && right instanceof Integer b)
             return switch (op) {
                 case AND -> a & b;
@@ -255,5 +284,32 @@ final class SymbolicExecution {
                 default -> throw new OutsideSubset();
             };
         throw new OutsideSubset();
+    }
+
+    private boolean equal(Object left, Object right) {
+        if (left instanceof Masked || right instanceof Masked || left instanceof HighBits || right instanceof HighBits)
+            throw new OutsideSubset();
+        if (left instanceof Input input) return equalsInput(input, right);
+        if (right instanceof Input input) return equalsInput(input, left);
+        if (left instanceof Offset || right instanceof Offset) throw new OutsideSubset();
+        return Objects.equals(left, right);
+    }
+
+    private boolean equalsInput(Input input, Object literal) {
+        if (literal instanceof String || literal instanceof Integer) return decide(new Tag(input, literal));
+        if (literal instanceof Boolean flag) return test(input) == flag;
+        if (literal == null && !input.shape().startsWith("nullable")) return false;
+        throw new OutsideSubset();
+    }
+
+    // A shifted payload must return to the same position, with each low bit restored.
+    private Input repack(HighBits high, int low) {
+        int mask = (1 << high.shift()) - 1;
+        if ((low & ~mask) != 0) throw mismatch("overlapping packed fields");
+        for (int bit = 1; bit <= mask && bit > 0; bit <<= 1) {
+            var expected = facts.get(new Bit(high.input(), bit));
+            if (expected == null || expected != ((low & bit) != 0)) throw mismatch("incorrect packed flag " + bit);
+        }
+        return high.input();
     }
 }

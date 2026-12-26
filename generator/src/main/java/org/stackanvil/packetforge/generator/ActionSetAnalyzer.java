@@ -94,19 +94,33 @@ final class ActionSetAnalyzer {
         var payloads = CodecAst.tableMethod(table, "_payloads");
         var entry = JavaAst.staticCall("ActionSetCodecs", "entry", actions, payloads);
         var entries = CodecAst.factory("list", entry, CodecAst.unbounded());
-        var decoder = JavaAst.block(
-                CodecAst.readLocal("var", "actions", mask.codec()),
-                CodecAst.readLocal("var", "entries", entries),
-                JavaAst.returnValue(JavaAst.object(generated, actions, JavaAst.name("entries"))));
-        var encoder = JavaAst.block(
-                JavaAst.localStatement("var", "actions", JavaAst.call(JavaAst.name("value"), "actions")),
-                CodecAst.write(mask.codec(), actions),
-                CodecAst.write(entries, JavaAst.call(JavaAst.name("value"), "entries")));
+        var actionLocal = new CodecFlow.Variable("actions", false);
+        var entriesLocal = new CodecFlow.Variable("entries", false);
+        var maskPort = new CodecFlow.Port(0, mask.shape());
+        var listPort = new CodecFlow.Port(1, list.shape());
+        var actionTarget = new CodecFlow.Target(actionLocal, "var");
+        var flow = new CodecFlow(
+                List.of(
+                        new CodecFlow.Read(actionTarget, maskPort),
+                        new CodecFlow.Read(new CodecFlow.Target(entriesLocal, "var"), listPort),
+                        new CodecFlow.Construct(List.of("actions", "entries"), List.of(actionLocal, entriesLocal))),
+                List.of(
+                        new CodecFlow.Assign(actionTarget, new CodecFlow.Variable("actions", true)),
+                        new CodecFlow.Write(maskPort, actionLocal),
+                        new CodecFlow.Write(listPort, new CodecFlow.Variable("entries", true))));
+        var bindings = List.of(
+                new JavaFlowEmitter.Binding(mask, false),
+                new JavaFlowEmitter.Binding(new Wire(list.type(), entries, list.shape()), false));
+        var bodies = JavaFlowEmitter.emit(flow, port -> bindings.get(port.id()), generated);
         return new ProgramLowerer.Lowered(
                 List.of(
                         new Field("actions", "EnumSet<" + enumName + ">", mask, mask),
                         new Field("entries", "List<" + source.name() + ".Entry>", list, list)),
-                new Program(decoder, encoder, List.of(mask.shape(), "UUID_CODEC", implementation.shape()), List.of()));
+                new Program(
+                        bodies.reader(),
+                        bodies.writer(),
+                        List.of(mask.shape(), "UUID_CODEC", implementation.shape()),
+                        List.of()));
     }
 
     private Shape inspect(CodecMethods methods, SourceIndex.Source source) {

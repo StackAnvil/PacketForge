@@ -26,7 +26,7 @@ final class JavaFlow {
     private final String receiver;
     private final boolean writing;
 
-    private static final class OutsideSubset extends RuntimeException {}
+    static final class OutsideSubset extends RuntimeException {}
 
     private JavaFlow(Adapter adapter, String buffer, String receiver, boolean writing) {
         this.adapter = adapter;
@@ -192,8 +192,12 @@ final class JavaFlow {
         };
     }
 
-    private static Operator operator(BinaryExpr.Operator op) {
+    static Operator operator(BinaryExpr.Operator op) {
         return switch (op) {
+            case PLUS -> Operator.ADD;
+            case MINUS -> Operator.SUB;
+            case LEFT_SHIFT -> Operator.SHL;
+            case UNSIGNED_RIGHT_SHIFT -> Operator.USHR;
             case BINARY_AND -> Operator.AND;
             case BINARY_OR -> Operator.OR;
             case EQUALS -> Operator.EQ;

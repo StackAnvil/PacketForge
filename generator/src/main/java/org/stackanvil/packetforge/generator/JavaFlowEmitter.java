@@ -27,17 +27,48 @@ final class JavaFlowEmitter {
         }
     }
 
+    record Bodies(BlockStmt reader, BlockStmt writer) {}
+
+    static Bodies emit(CodecFlow flow, Function<Port, Binding> bindings, String model) {
+        verify(flow);
+        return new Bodies(
+                new JavaFlowEmitter(bindings, model, false).block(flow.reader()),
+                new JavaFlowEmitter(bindings, model, true).block(flow.writer()));
+    }
+
+    static Bodies emitBound(CodecFlow flow, List<List<Statement>> fragments) {
+        verify(flow);
+        return new Bodies(expand(flow.reader(), fragments), expand(flow.writer(), fragments));
+    }
+
+    private static BlockStmt expand(List<Step> steps, List<List<Statement>> fragments) {
+        var block = new BlockStmt();
+        for (var step : steps) {
+            if (!(step instanceof Region region)) throw new IllegalStateException("Missing Java fragment");
+            for (var statement : fragments.get(region.binding())) block.addStatement(statement.clone());
+        }
+        return block;
+    }
+
+    private static void verify(CodecFlow flow) {
+        try {
+            SymbolicExecution.verify(flow);
+        } catch (SymbolicExecution.Mismatch failure) {
+            throw new SourceIndex.Unsupported(failure);
+        }
+    }
+
     private final Function<Port, Binding> bindings;
     private final boolean writing;
     private final String model;
 
-    JavaFlowEmitter(Function<Port, Binding> bindings, String model, boolean writing) {
+    private JavaFlowEmitter(Function<Port, Binding> bindings, String model, boolean writing) {
         this.bindings = bindings;
         this.writing = writing;
         this.model = model;
     }
 
-    BlockStmt block(List<Step> steps) {
+    private BlockStmt block(List<Step> steps) {
         var result = new BlockStmt();
         for (Step step : steps) result.addStatement(statement(step));
         return result;
@@ -45,6 +76,7 @@ final class JavaFlowEmitter {
 
     private Statement statement(Step step) {
         return switch (step) {
+            case Region ignored -> throw new IllegalStateException("Missing Java bindings");
             case SetBits bits ->
                 new ExpressionStmt(new AssignExpr(
                         value(bits.variable()), JavaAst.integer(bits.mask()), AssignExpr.Operator.BINARY_OR));
@@ -111,6 +143,8 @@ final class JavaFlowEmitter {
 
     private Expression value(Value v) {
         return switch (v) {
+            case Product ignored -> throw new IllegalStateException("Product requires a bound constructor");
+            case Member member -> JavaAst.call(value(member.owner()), member.name());
             case Variable variable ->
                 !variable.field()
                         ? JavaAst.name(variable.name())
@@ -132,6 +166,10 @@ final class JavaFlowEmitter {
             case Binary binary ->
                 JavaAst.binary(
                         switch (binary.operator()) {
+                            case ADD -> BinaryExpr.Operator.PLUS;
+                            case SUB -> BinaryExpr.Operator.MINUS;
+                            case SHL -> BinaryExpr.Operator.LEFT_SHIFT;
+                            case USHR -> BinaryExpr.Operator.UNSIGNED_RIGHT_SHIFT;
                             case AND -> BinaryExpr.Operator.BINARY_AND;
                             case OR -> BinaryExpr.Operator.BINARY_OR;
                             case EQ -> BinaryExpr.Operator.EQUALS;
