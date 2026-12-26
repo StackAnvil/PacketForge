@@ -15,28 +15,24 @@ import org.stackanvil.packetforge.generator.source.JavaAst;
 import org.stackanvil.packetforge.generator.source.SourceIndex;
 
 /** Recovers command argument IDs and their network serializer programs. */
-final class CommandArgumentAnalyzer {
-    private final Analyzer analyzer;
+record CommandArgumentAnalyzer(Analyzer analyzer) {
 
-    CommandArgumentAnalyzer(Analyzer analyzer) {
-        this.analyzer = analyzer;
-    }
+    private static final AstPattern REGISTER = AstPattern.statement("""
+        {
+            BY_CLASS.put($type, $info);
+            return Registry.register($registry, $id, $info);
+        }
+        """);
+    private static final AstPattern TEMPLATE = AstPattern.statement("return this.template;");
 
     Wire table() {
         var source = analyzer.index.source("net.minecraft.commands.synchronization.ArgumentTypeInfos");
         var bootstrap = source.method("bootstrap", 1);
         var register = source.method("register", 4);
-        String registry = register.getParameter(0).getNameAsString(),
-                id = register.getParameter(1).getNameAsString(),
-                type = register.getParameter(2).getNameAsString(),
-                info = register.getParameter(3).getNameAsString();
-        var helper = register.getBody().orElseThrow().getStatements();
-        if (helper.size() != 2
-                || !helper.get(0).toString().equals("BY_CLASS.put(" + type + ", " + info + ");")
-                || !helper.get(1)
-                        .toString()
-                        .equals("return Registry.register(" + registry + ", " + id + ", " + info + ");"))
-            throw new Unsupported("Command registry helper has unknown registration operations");
+        REGISTER.require(
+                register.getBody().orElseThrow(),
+                AstPattern.parameters(register, "registry", "id", "type", "info"),
+                "Command registry helper has unknown registration operations");
         var builtIns = analyzer.index.source("net.minecraft.core.registries.BuiltInRegistries");
         var initializer = builtIns.initializer("COMMAND_ARGUMENT_TYPE");
         if (initializer.findAll(MethodReferenceExpr.class).stream()
@@ -108,7 +104,7 @@ final class CommandArgumentAnalyzer {
             var singleton = analyzer.index.source("net.minecraft.commands.synchronization.SingletonArgumentInfo");
             var reader = singleton.method("deserializeFromNetwork", 1);
             var writer = singleton.method("serializeToNetwork", 2);
-            if (!reader.getBody().orElseThrow().toString().equals("{\n    return this.template;\n}")
+            if (TEMPLATE.match(reader.getBody().orElseThrow()).isEmpty()
                     || !writer.getBody().orElseThrow().isEmpty())
                 throw new Unsupported("Singleton command argument has network data");
             return new Wire("org.stackanvil.packetforge.commons.Unit", JavaAst.qualified("WireCodecs.UNIT"), "UNIT");

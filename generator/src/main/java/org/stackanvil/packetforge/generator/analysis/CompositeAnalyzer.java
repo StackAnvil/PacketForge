@@ -8,7 +8,9 @@ import com.github.javaparser.ast.body.*;
 import com.github.javaparser.ast.expr.*;
 import com.github.javaparser.ast.stmt.*;
 import java.util.*;
+import java.util.function.Function;
 import org.stackanvil.packetforge.generator.schema.Schema.*;
+import org.stackanvil.packetforge.generator.source.AstPattern;
 import org.stackanvil.packetforge.generator.source.SourceIndex;
 
 /** Pairs composite getters with codecs and projects generic factory results. */
@@ -46,7 +48,7 @@ final class CompositeAnalyzer {
         }
         List<Field> fields = new ArrayList<>();
         for (int i = 0; i < args.size() - 1; i += 2) {
-            String name = analyzer.getterField(args.get(i + 1), source);
+            String name = analyzer.constructors.getterField(args.get(i + 1), source);
             String fieldType = declaredType(name, source);
             Wire wire = analyzer.codec(args.get(i), source);
             fields.add(new Field(name, fieldType, wire, wire));
@@ -60,17 +62,8 @@ final class CompositeAnalyzer {
         return fields;
     }
 
-    Wire compositeWire(MethodCallExpr call, SourceIndex.Source source) {
-        call = call.clone();
-        for (int i = 0; i < call.getArguments().size(); i++) {
-            Expression argument = call.getArgument(i);
-            while (argument instanceof CastExpr || argument instanceof EnclosedExpr)
-                argument = argument instanceof CastExpr cast
-                        ? cast.getExpression()
-                        : argument.asEnclosedExpr().getInner();
-            call.setArgument(i, argument);
-        }
-        var arguments = call.getArguments();
+    Wire compositeWire(MethodCallExpr call, SourceIndex.Source source, Function<Expression, Wire> evaluate) {
+        var arguments = call.getArguments().stream().map(AstPattern::unwrapped).toList();
         if (arguments.isEmpty() || arguments.size() % 2 != 1) throw new Unsupported("Invalid composite codec arity");
         Expression factory = arguments.get(arguments.size() - 1);
         String owner;
@@ -81,7 +74,7 @@ final class CompositeAnalyzer {
         List<Field> fields = new ArrayList<>();
         Set<String> names = new HashSet<>();
         for (int i = 0; i < arguments.size() - 1; i += 2) {
-            Wire wire = analyzer.codec(arguments.get(i), source);
+            Wire wire = evaluate.apply(arguments.get(i));
             Expression getter = arguments.get(i + 1);
             String name;
             if (getter instanceof MethodReferenceExpr reference) name = reference.getIdentifier();
@@ -100,7 +93,8 @@ final class CompositeAnalyzer {
             }
             String originalType;
             try {
-                originalType = declaredType(analyzer.getterField(getter, index.source(owner)), index.source(owner));
+                originalType = declaredType(
+                        analyzer.constructors.getterField(getter, index.source(owner)), index.source(owner));
             } catch (Unsupported ignored) {
                 originalType = wire.type();
             }

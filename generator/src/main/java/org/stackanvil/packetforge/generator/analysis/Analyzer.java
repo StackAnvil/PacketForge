@@ -19,7 +19,8 @@ public final class Analyzer {
             List<Registration> registrations,
             Map<String, Model> models,
             List<Dispatch> dispatches,
-            Map<String, List<RegistryGap>> registryGaps) {}
+            Map<String, List<RegistryGap>> registryGaps,
+            Map<String, Integer> ruleCounts) {}
 
     public static Result analyze(Path sources) throws IOException {
         var analyzer = new Analyzer(sources);
@@ -28,7 +29,15 @@ public final class Analyzer {
                 registrations,
                 Map.copyOf(analyzer.models),
                 List.copyOf(analyzer.dispatches.values()),
-                new TreeMap<>(analyzer.registryGaps));
+                new TreeMap<>(analyzer.registryGaps),
+                Collections.unmodifiableMap(analyzer.ruleCounts));
+    }
+
+    final Map<String, Integer> ruleCounts = new TreeMap<>();
+
+    <T> T counted(String rule, T value) {
+        ruleCounts.merge(rule, 1, Integer::sum);
+        return value;
     }
 
     final SourceIndex index;
@@ -38,19 +47,21 @@ public final class Analyzer {
     final Set<String> activeDispatches = new HashSet<>();
     final Map<String, List<RegistryGap>> registryGaps = new TreeMap<>();
     final Map<String, String> codecVariants = new HashMap<>();
-    final Map<String, Wire> bindings = new HashMap<>();
-
-    NameExpr bind(Wire wire) {
-        String name = "$wire_" + bindings.size();
-        bindings.put(name, wire);
-        return new NameExpr(name);
-    }
-
     final Set<String> active = new HashSet<>();
     final Map<String, List<Statement>> validations = new HashMap<>();
 
     Analyzer(Path sources) {
         root = sources;
+        CodecRules.initializeCounts(ruleCounts);
+        for (String rule : List.of(
+                "commands.legacy",
+                "commands.registry",
+                "layout.program",
+                "layout.projection",
+                "layout.declarative",
+                "layout.specialized",
+                "layout.enum",
+                "layout.composite")) ruleCounts.put(rule, 0);
         index = new SourceIndex(sources);
         buffers = new BufferOperations(this);
         constructors = new ConstructorAnalyzer(this);
@@ -64,20 +75,12 @@ public final class Analyzer {
         return new ProtocolRegistrations(this).collect(root);
     }
 
-    private final BufferOperations buffers;
-
-    Wire read(Expression expression, String buffer, SourceIndex.Source source) {
-        return buffers.read(expression, buffer, source);
-    }
-
-    Wire write(MethodCallExpr call, String buffer, String field, Wire read, SourceIndex.Source source) {
-        return buffers.write(call, buffer, field, read, source);
-    }
+    final BufferOperations buffers;
 
     final ConstructorAnalyzer constructors;
     private final ModelResolver modelResolver;
-    private final CodecResolver codecs;
-    private final CompositeAnalyzer composites;
+    final CodecResolver codecs;
+    final CompositeAnalyzer composites;
     private final ConstantEvaluator constants;
 
     Model model(String name) {
@@ -92,20 +95,8 @@ public final class Analyzer {
         return codecs.codec(expression, source);
     }
 
-    List<Field> composite(MethodCallExpr call, SourceIndex.Source source) {
-        return composites.composite(call, source);
-    }
-
     Wire compositeWire(MethodCallExpr call, SourceIndex.Source source) {
-        return composites.compositeWire(call, source);
-    }
-
-    List<Field> memberCodec(MethodCallExpr call, SourceIndex.Source source) {
-        return constructors.memberCodec(call, source);
-    }
-
-    String getterField(Expression expression, SourceIndex.Source source) {
-        return constructors.getterField(expression, source);
+        return composites.compositeWire(call, source, operand -> codec(operand, source));
     }
 
     String integer(Expression expression, SourceIndex.Source source) {

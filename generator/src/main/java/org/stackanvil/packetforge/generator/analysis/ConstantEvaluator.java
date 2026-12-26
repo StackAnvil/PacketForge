@@ -47,10 +47,7 @@ final class ConstantEvaluator {
                             .filter(e -> e.getNameAsString().equals(constant.getNameAsString()))
                             .findFirst()
                             .orElseThrow(() -> new Unsupported("Unknown enum constant: " + constant));
-                    var constructors = enumeration.getMembers().stream()
-                            .filter(m -> m instanceof ConstructorDeclaration)
-                            .map(m -> (ConstructorDeclaration) m)
-                            .toList();
+                    var constructors = enumeration.getConstructors();
                     return integer(
                             new EnumCodecAnalyzer(analyzer)
                                     .constructorField(

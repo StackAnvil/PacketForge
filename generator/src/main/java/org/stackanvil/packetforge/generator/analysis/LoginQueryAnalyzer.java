@@ -11,7 +11,7 @@ import org.stackanvil.packetforge.generator.source.JavaAst;
 import org.stackanvil.packetforge.generator.source.SourceIndex;
 
 /** Retains the bounded custom data that vanilla's login query readers discard. */
-final class LoginQueryAnalyzer {
+record LoginQueryAnalyzer(Analyzer analyzer) {
     private static final AstPattern ANSWER_WRITE = AstPattern.statement("""
             {
                 $output.writeVarInt(this.transactionId);
@@ -34,12 +34,6 @@ final class LoginQueryAnalyzer {
     private static final AstPattern QUERY_READ = AstPattern.statement("""
             { this($input.readVarInt(), $$payload); }
             """);
-
-    private final Analyzer analyzer;
-
-    LoginQueryAnalyzer(Analyzer analyzer) {
-        this.analyzer = analyzer;
-    }
 
     static boolean accepts(SourceIndex.Source source) {
         return source.declaration() instanceof RecordDeclaration record

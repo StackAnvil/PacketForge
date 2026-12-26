@@ -100,8 +100,8 @@ final class ConstructorAnalyzer {
             if (!(writes.get(i) instanceof ExpressionStmt expr)
                     || !(expr.getExpression() instanceof MethodCallExpr write))
                 throw new Unsupported("Writer has control flow or intermediate operations");
-            Wire readWire = analyzer.read(read.value(), input, source);
-            Wire writeWire = analyzer.write(write, output, read.name(), readWire, source);
+            Wire readWire = analyzer.buffers.read(read.value(), input, source);
+            Wire writeWire = analyzer.buffers.write(write, output, read.name(), readWire, source);
             if (!readWire.shape().equals(writeWire.shape()) || !readWire.type().equals(writeWire.type()))
                 throw new Unsupported("Reader/writer wire types differ for " + read.name());
             fields.add(new Field(read.name(), declaredType(read.name(), source), readWire, writeWire));

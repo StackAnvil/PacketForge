@@ -129,4 +129,17 @@ class AstPatternTest {
         block.addStatement("extra();");
         assertTrue(pattern.suffix(block, AstPattern.bindings()).isEmpty());
     }
+
+    @Test
+    void capturesTheEntireBranchAndChecksItsSibling() {
+        var pattern = AstPattern.statement("if ($flag) $$body: {} else return;");
+        var branch = StaticJavaParser.parseStatement("if (ready) { one(); two(); } else return;");
+        var captured = pattern.match(branch).orElseThrow().block("body");
+        assertEquals(StaticJavaParser.parseBlock("{one();two();}"), captured);
+        captured.getStatements().clear();
+        assertEquals(
+                2, branch.asIfStmt().getThenStmt().asBlockStmt().getStatements().size());
+        assertTrue(pattern.match(StaticJavaParser.parseStatement("if (ready) one(); else other();"))
+                .isEmpty());
+    }
 }

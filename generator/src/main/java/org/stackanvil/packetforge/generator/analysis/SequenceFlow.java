@@ -69,6 +69,27 @@ final class SequenceFlow {
         WireCodecs.fixedBytes(value.$field().length).encode(output,value.$field());
         """);
 
+    private static final AstPattern COUNTED = AstPattern.statement("for(int $i=0;$i<$$limit;$i++) $$body: {}");
+    private static final AstPattern PREFIX = AstPattern.statement("for(int $i=0;$i<$$limit;++$i) $$body: {}");
+
+    /** The induction variable and bound must stay unchanged throughout a counted transfer. */
+    static Optional<AstPattern.Bindings> counted(ForStmt loop) {
+        return AstPattern.first(loop, AstPattern.bindings(), COUNTED, PREFIX).filter(match -> {
+            var controls = List.of(new NameExpr(match.name("i")), match.expression("limit"));
+            var body = loop.getBody();
+            return body.findAll(AssignExpr.class).stream().noneMatch(a -> controls.contains(a.getTarget()))
+                    && body.findAll(UnaryExpr.class).stream()
+                            .noneMatch(
+                                    u -> MUTATIONS.contains(u.getOperator()) && controls.contains(u.getExpression()));
+        });
+    }
+
+    private static final Set<UnaryExpr.Operator> MUTATIONS = EnumSet.of(
+            UnaryExpr.Operator.PREFIX_INCREMENT,
+            UnaryExpr.Operator.POSTFIX_INCREMENT,
+            UnaryExpr.Operator.PREFIX_DECREMENT,
+            UnaryExpr.Operator.POSTFIX_DECREMENT);
+
     record Summary(int readerPrefix, int writerPrefix, Port port, List<String> fields) {}
 
     static Optional<Summary> match(BlockStmt reader, BlockStmt writer, List<String> fields) {

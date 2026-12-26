@@ -10,24 +10,19 @@ import java.util.*;
 import org.stackanvil.packetforge.generator.schema.CodecAst;
 import org.stackanvil.packetforge.generator.schema.Schema.*;
 import org.stackanvil.packetforge.generator.schema.WireShape;
+import org.stackanvil.packetforge.generator.source.AstPattern;
 import org.stackanvil.packetforge.generator.source.JavaAst;
 import org.stackanvil.packetforge.generator.source.SourceIndex;
 
 /** Recovers discriminator-to-payload codec tables from static declarations. */
-final class DispatchAnalyzer {
-    private final Analyzer analyzer;
-
-    DispatchAnalyzer(Analyzer analyzer) {
-        this.analyzer = analyzer;
-    }
+record DispatchAnalyzer(Analyzer analyzer) {
 
     /** Public dispatch names historically hash enum ID arrays without spaces around the braces. */
     private static String identityText(Expression codec) {
         return codec.toString().replaceAll("new int\\[\\] \\{ ([-0-9, ]+) }", "new int[]{$1}");
     }
 
-    Wire lower(MethodCallExpr dispatch, SourceIndex.Source source) {
-        Wire key = analyzer.codec(dispatch.getScope().orElseThrow(), source);
+    Wire lower(MethodCallExpr dispatch, SourceIndex.Source source, Wire key) {
         String identity = source.name()
                 + "#"
                 + key.type()
@@ -151,10 +146,7 @@ final class DispatchAnalyzer {
         if (body.getStatements().size() != 1 || !(body.getStatement(0) instanceof ReturnStmt returned))
             throw new Unsupported("Union key factory has control flow");
         Expression expression = returned.getExpression().orElseThrow();
-        while (expression instanceof CastExpr || expression instanceof EnclosedExpr)
-            expression = expression instanceof CastExpr cast
-                    ? cast.getExpression()
-                    : expression.asEnclosedExpr().getInner();
+        expression = AstPattern.unwrapped(expression);
         if (!(expression instanceof MethodCallExpr map)
                 || !map.getNameAsString().equals("map")
                 || map.getArguments().size() != 2
@@ -210,15 +202,11 @@ final class DispatchAnalyzer {
         if (result instanceof FieldAccessExpr access && access.getScope() instanceof ThisExpr)
             field = access.getNameAsString();
         else if (result instanceof MethodCallExpr call
-                && call.getNameAsString().equals("get")
-                && call.getArguments().isEmpty()
+                && AstPattern.calls(call, "get", 0)
                 && call.getScope().orElse(null) instanceof FieldAccessExpr access
                 && access.getScope() instanceof ThisExpr) field = access.getNameAsString();
         else throw new Unsupported("Unknown enum dispatch accessor");
-        var constructors = enumeration.getMembers().stream()
-                .filter(m -> m instanceof ConstructorDeclaration)
-                .map(m -> (ConstructorDeclaration) m)
-                .toList();
+        var constructors = enumeration.getConstructors();
         if (constructors.size() != 1) throw new Unsupported("Ambiguous enum dispatch constructor");
         var constructor = constructors.getFirst();
         String parameter = null;

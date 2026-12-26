@@ -5,18 +5,22 @@ import com.github.javaparser.ParseResult;
 import com.github.javaparser.ParserConfiguration;
 import com.github.javaparser.ast.Modifier;
 import com.github.javaparser.ast.Node;
+import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.Parameter;
+import com.github.javaparser.ast.expr.CastExpr;
 import com.github.javaparser.ast.expr.EnclosedExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.IntegerLiteralExpr;
 import com.github.javaparser.ast.expr.LambdaExpr;
 import com.github.javaparser.ast.expr.LongLiteralExpr;
+import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.MethodReferenceExpr;
 import com.github.javaparser.ast.expr.NameExpr;
 import com.github.javaparser.ast.expr.SimpleName;
 import com.github.javaparser.ast.expr.StringLiteralExpr;
 import com.github.javaparser.ast.expr.VariableDeclarationExpr;
 import com.github.javaparser.ast.stmt.BlockStmt;
+import com.github.javaparser.ast.stmt.LabeledStmt;
 import com.github.javaparser.ast.stmt.ReturnStmt;
 import com.github.javaparser.ast.type.ClassOrInterfaceType;
 import com.github.javaparser.ast.type.Type;
@@ -30,6 +34,7 @@ import org.stackanvil.packetforge.generator.source.SourceIndex.Unsupported;
 /**
  * Matches Java syntax. In {@code $$codec.decode($input)}, {@code $input} binds one name and
  * {@code $$codec} captures a whole expression for the caller to analyze. Repeated bindings must agree.
+ * A labeled block such as {@code $$body: {}} captures all statements for a nested rule.
  * Keep calls, argument order and statement counts explicit. Never ignore a captured wire operation.
  *
  * <p>Comments, parentheses, final local modifiers, and single-statement braces do not affect matches.
@@ -71,6 +76,27 @@ public final class AstPattern {
             return match(lambda.getExpressionBody().orElse(null), known);
         }
         return match(lambda.getBody(), known);
+    }
+
+    public static Bindings parameters(MethodDeclaration method, String... roles) {
+        if (method.getParameters().size() != roles.length)
+            throw new Unsupported("Wrong parameter count for " + method.getNameAsString());
+        var names = bindings();
+        for (int i = 0; i < roles.length; i++)
+            names = names.withName(roles[i], method.getParameter(i).getNameAsString());
+        return names;
+    }
+
+    public static boolean calls(MethodCallExpr call, String method, int arity) {
+        return call.getNameAsString().equals(method) && call.getArguments().size() == arity;
+    }
+
+    public static Expression unwrapped(Expression expression) {
+        while (expression instanceof CastExpr || expression instanceof EnclosedExpr)
+            expression = expression instanceof CastExpr cast
+                    ? cast.getExpression()
+                    : expression.asEnclosedExpr().getInner();
+        return expression;
     }
 
     public static boolean named(Expression expression, String name) {
@@ -153,6 +179,17 @@ public final class AstPattern {
 
     private static boolean matches(Object expected, Object actual, Bindings bindings) {
         if (expected instanceof Node expectedNode && actual instanceof Node actualNode) {
+            // A labeled empty block captures a complete statement sequence for a nested rule.
+            if (expectedNode instanceof LabeledStmt label
+                    && label.getLabel().asString().startsWith("$$")
+                    && label.getStatement() instanceof BlockStmt empty
+                    && empty.isEmpty()) {
+                if (!(actualNode instanceof com.github.javaparser.ast.stmt.Statement statement)) return false;
+                var body = statement instanceof BlockStmt block ? block : JavaAst.block(statement);
+                var previous =
+                        bindings.blocks.putIfAbsent(label.getLabel().asString().substring(2), body);
+                return previous == null || previous.equals(body);
+            }
             return matchesNode(unwrap(expectedNode), unwrap(actualNode), bindings);
         }
         if (expected instanceof Optional<?> left && actual instanceof Optional<?> right) {
@@ -237,10 +274,17 @@ public final class AstPattern {
         private final Map<String, Expression> expressions = new HashMap<>();
         private final Map<String, Type> types = new HashMap<>();
 
+        private final Map<String, BlockStmt> blocks = new HashMap<>();
+
+        public BlockStmt block(String key) {
+            return Objects.requireNonNull(blocks.get(key), key).clone();
+        }
+
         private Bindings() {}
 
         private Bindings(Bindings source) {
             names.putAll(source.names);
+            blocks.putAll(source.blocks);
             types.putAll(source.types);
             expressions.putAll(source.expressions);
         }

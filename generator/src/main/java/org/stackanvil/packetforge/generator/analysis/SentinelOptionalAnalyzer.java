@@ -13,16 +13,21 @@ import org.stackanvil.packetforge.generator.source.JavaAst;
 import org.stackanvil.packetforge.generator.source.SourceIndex;
 
 /** Lowers optional records whose first unsigned byte doubles as an absence marker. */
-final class SentinelOptionalAnalyzer {
+record SentinelOptionalAnalyzer(Analyzer analyzer) {
+    private static final AstPattern READ = AstPattern.statement("""
+        {
+            int $size = $input.readUnsignedByte();
+            if ($size > 0) $$payload: {} else return Optional.empty();
+        }
+        """);
+    private static final AstPattern RESULT = AstPattern.statement("return Optional.of($$value);");
+    private static final AstPattern WRITE =
+            AstPattern.statement("if ($optional.isPresent()) $$payload: {} else $output.writeByte(0);");
+    private static final AstPattern ALIAS = AstPattern.statement("$Type $alias = $optional.get();");
+
     private record ReaderShape(List<VariableDeclarator> decoded, Map<String, String> fieldNames) {}
 
     private record WriterShape(String output, String alias, BlockStmt encoded) {}
-
-    private final Analyzer analyzer;
-
-    SentinelOptionalAnalyzer(Analyzer analyzer) {
-        this.analyzer = analyzer;
-    }
 
     Wire lower(MethodCallExpr codec, SourceIndex.Source source) {
         if (!(source.declaration() instanceof RecordDeclaration record)
@@ -71,32 +76,23 @@ final class SentinelOptionalAnalyzer {
     private ReaderShape readPayload(
             MethodDeclaration reader, RecordDeclaration record, String input, SourceIndex.Source source) {
         var body = reader.getBody().get();
-        if (body.getStatements().size() != 2
-                || !(body.getStatement(0) instanceof ExpressionStmt first)
-                || !(first.getExpression() instanceof VariableDeclarationExpr variables)
-                || variables.getVariables().size() != 1
-                || !(body.getStatement(1) instanceof IfStmt branch))
-            throw new Unsupported("Optional-record reader has extra operations");
-        var discriminator = variables.getVariable(0);
-        if (!discriminator.getInitializer().map(Object::toString).orElse("").equals(input + ".readUnsignedByte()")
-                || !branch.getCondition().toString().equals(discriminator.getNameAsString() + " > 0")
-                || !branch.getThenStmt().isBlockStmt()
-                || branch.getElseStmt().isEmpty()
-                || !returnsEmpty(branch.getElseStmt().get()))
-            throw new Unsupported("Optional-record reader has an unsupported sentinel");
-        var present = branch.getThenStmt().asBlockStmt();
-        if (present.getStatements().isEmpty()
-                || !(present.getStatement(present.getStatements().size() - 1) instanceof ReturnStmt returned)
-                || !(returned.getExpression().orElse(null) instanceof MethodCallExpr of)
-                || !of.getScope().map(Object::toString).orElse("").equals("Optional")
-                || !of.getNameAsString().equals("of")
-                || of.getArguments().size() != 1
-                || !(of.getArgument(0) instanceof ObjectCreationExpr created)
-                || !analyzer.index
+        var match =
+                READ.require(body, AstPattern.bindings().withName("input", input), "Unknown optional-record reader");
+        var present = match.block("payload");
+        if (present.isEmpty()) throw new Unsupported("Missing optional payload");
+        var created = RESULT.require(present.getStatements().getLast().orElseThrow(), match, "Missing optional result")
+                .expression("value", ObjectCreationExpr.class)
+                .orElseThrow(() -> new Unsupported("Expected payload constructor"));
+        if (!analyzer.index
                         .resolve(created.getType().getNameWithScope(), source)
                         .equals(source.name())
                 || created.getArguments().size() != record.getParameters().size())
-            throw new Unsupported("Optional-record reader does not construct its declared payload");
+            throw new Unsupported("Invalid payload constructor");
+        var discriminator = body.getStatement(0)
+                .asExpressionStmt()
+                .getExpression()
+                .asVariableDeclarationExpr()
+                .getVariable(0);
         List<VariableDeclarator> decoded = new ArrayList<>();
         decoded.add(discriminator);
         for (int i = 0; i < present.getStatements().size() - 1; i++) {
@@ -120,27 +116,13 @@ final class SentinelOptionalAnalyzer {
     }
 
     private WriterShape writePayload(MethodDeclaration writer, String optional, String output, int decodedCount) {
-        var body = writer.getBody().get();
-        if (body.getStatements().size() != 1
-                || !(body.getStatement(0) instanceof IfStmt branch)
-                || !branch.getCondition().toString().equals(optional + ".isPresent()")
-                || !branch.getThenStmt().isBlockStmt()
-                || branch.getElseStmt().isEmpty()) throw new Unsupported("Optional-record writer has extra operations");
-        Statement absent = one(branch.getElseStmt().get());
-        if (!absent.toString().equals(output + ".writeByte(0);"))
-            throw new Unsupported("Optional-record writer uses a different sentinel");
-        var encoded = branch.getThenStmt().asBlockStmt();
-        if (encoded.getStatements().size() != decodedCount + 1
-                || !(encoded.getStatement(0) instanceof ExpressionStmt aliasStatement)
-                || !(aliasStatement.getExpression() instanceof VariableDeclarationExpr aliases)
-                || aliases.getVariables().size() != 1
-                || !aliases.getVariable(0)
-                        .getInitializer()
-                        .map(Object::toString)
-                        .orElse("")
-                        .equals(optional + ".get()"))
+        var names = AstPattern.bindings().withName("optional", optional).withName("output", output);
+        var encoded = WRITE.require(writer.getBody().orElseThrow(), names, "Unknown optional-record writer")
+                .block("payload");
+        if (encoded.getStatements().size() != decodedCount + 1)
             throw new Unsupported("Optional-record writer changes its payload");
-        return new WriterShape(output, aliases.getVariable(0).getNameAsString(), encoded);
+        var alias = ALIAS.require(encoded.getStatement(0), names, "Expected optional payload alias");
+        return new WriterShape(output, alias.name("alias"), encoded);
     }
 
     private List<Field> fields(
@@ -151,14 +133,14 @@ final class SentinelOptionalAnalyzer {
             String fieldName = read.fieldNames().get(variable.getNameAsString());
             if (fieldName == null) throw new Unsupported("Optional-record reader discards a wire field");
             Expression expression = staticBuffer(variable.getInitializer().orElseThrow(), input, false);
-            Wire readWire = analyzer.read(expression, input, source);
+            Wire readWire = analyzer.buffers.read(expression, input, source);
             if (!(write.encoded().getStatement(i + 1) instanceof ExpressionStmt statement)
                     || !(statement.getExpression() instanceof MethodCallExpr operation))
                 throw new Unsupported("Optional-record writer transforms a wire field");
             operation = (MethodCallExpr) staticBuffer(operation, write.output(), true);
             for (var field : operation.findAll(FieldAccessExpr.class))
                 if (field.getScope().toString().equals(write.alias())) field.setScope(new ThisExpr());
-            Wire writeWire = analyzer.write(operation, write.output(), fieldName, readWire, source);
+            Wire writeWire = analyzer.buffers.write(operation, write.output(), fieldName, readWire, source);
             if (!readWire.type().equals(writeWire.type()) || !readWire.shape().equals(writeWire.shape()))
                 throw new Unsupported("Optional-record reader and writer wire types differ");
             fields.add(new Field(fieldName, Analyzer.declaredType(fieldName, source), readWire, writeWire));
@@ -166,16 +148,6 @@ final class SentinelOptionalAnalyzer {
         if (fields.size() != record.getParameters().size())
             throw new Unsupported("Optional-record layout omits fields");
         return fields;
-    }
-
-    private boolean returnsEmpty(Statement statement) {
-        return one(statement).toString().equals("return Optional.empty();");
-    }
-
-    private Statement one(Statement statement) {
-        return statement instanceof BlockStmt block && block.getStatements().size() == 1
-                ? block.getStatement(0)
-                : statement;
     }
 
     private Expression staticBuffer(Expression expression, String buffer, boolean write) {

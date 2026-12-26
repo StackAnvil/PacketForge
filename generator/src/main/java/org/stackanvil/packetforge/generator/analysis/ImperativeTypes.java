@@ -32,6 +32,7 @@ import org.stackanvil.packetforge.generator.minecraft.TextWire;
 import org.stackanvil.packetforge.generator.schema.CodecAst;
 import org.stackanvil.packetforge.generator.schema.Schema.*;
 import org.stackanvil.packetforge.generator.schema.WireShape;
+import org.stackanvil.packetforge.generator.schema.Wires;
 import org.stackanvil.packetforge.generator.source.AstPattern;
 import org.stackanvil.packetforge.generator.source.JavaAst;
 import org.stackanvil.packetforge.generator.source.SourceIndex;
@@ -85,9 +86,7 @@ final class ImperativeTypes {
                                 .contains(binary.getOperator())) return "int";
         if (expression instanceof BooleanLiteralExpr) return "boolean";
         if (expression instanceof MethodCallExpr call) {
-            if (call.getNameAsString().equals("get")
-                    && call.getArguments().isEmpty()
-                    && call.getScope().isPresent()) {
+            if (AstPattern.calls(call, "get", 0) && call.getScope().isPresent()) {
                 String receiver = expressionType(call.getScope().get());
                 if (receiver != null && receiver.startsWith("Optional<"))
                     return receiver.substring(9, receiver.length() - 1);
@@ -124,7 +123,7 @@ final class ImperativeTypes {
         if (!inherits(concrete, target.name(), new HashSet<>()))
             throw new Unsupported("Optional getter belongs to another value type");
         var concreteGetter = reference.clone().setScope(new TypeExpr(StaticJavaParser.parseType(concrete.name())));
-        String field = analyzer.getterField(concreteGetter, concrete);
+        String field = analyzer.constructors.getterField(concreteGetter, concrete);
         var fields = model.fields().stream().filter(f -> f.name().equals(field)).toList();
         if (fields.size() != 1) throw new Unsupported("Optional projection does not select a wire field");
         return fields.getFirst();
@@ -154,8 +153,6 @@ final class ImperativeTypes {
             Wire component = valueType(name.substring(0, name.length() - 2));
             return new Wire(component.type() + "[]", null, "program-array<" + component.shape() + ">");
         }
-        Wire vector = vectorValueType(name);
-        if (vector != null) return vector;
         Wire generic = genericValueType(name);
         if (generic != null) return generic;
         return namedValueType(name);
@@ -163,54 +160,22 @@ final class ImperativeTypes {
 
     private Wire simpleValueType(String name) {
         return switch (name) {
-            case "boolean" -> new Wire("boolean", JavaAst.qualified("WireCodecs.BOOL"), "BOOL");
-            case "byte" -> new Wire("byte", JavaAst.qualified("WireCodecs.BYTE"), "BYTE");
-            case "short" -> new Wire("short", JavaAst.qualified("WireCodecs.SHORT"), "SHORT");
-            case "int" -> new Wire("int", JavaAst.qualified("WireCodecs.INT"), "INT");
-            case "long" -> new Wire("long", JavaAst.qualified("WireCodecs.LONG"), "LONG");
-            case "float" -> new Wire("float", JavaAst.qualified("WireCodecs.FLOAT"), "FLOAT");
-            case "double" -> new Wire("double", JavaAst.qualified("WireCodecs.DOUBLE"), "DOUBLE");
-            case "String" -> new Wire("String", JavaAst.qualified("WireCodecs.STRING"), "UTF8");
-            case "Identifier" ->
-                new Wire("net.kyori.adventure.key.Key", JavaAst.qualified("WireCodecs.IDENTIFIER"), "IDENTIFIER");
-            case "BlockPos" ->
-                new Wire(
-                        "org.stackanvil.packetforge.commons.BlockPosition",
-                        JavaAst.qualified("WireCodecs.BLOCK_POSITION"),
-                        "BLOCK_POSITION");
-            case "CompoundTag" ->
-                new Wire(
-                        "org.stackanvil.packetforge.commons.NbtTag.Compound",
-                        JavaAst.qualified("NbtCodecs.NULLABLE_COMPOUND"),
-                        "NBT_COMPOUND_NULLABLE");
+            case "boolean", "byte", "short", "int", "long", "float", "double" ->
+                BufferOperations.scalar(Character.toUpperCase(name.charAt(0)) + name.substring(1));
+            case "UUID", "ChunkPos", "Identifier", "BlockPos" -> BufferOperations.scalar(name);
+            case "CompoundTag" -> BufferOperations.NBT;
             case "Component" -> TextWire.component(false);
-            case "Tag" ->
-                new Wire("org.stackanvil.packetforge.commons.NbtTag", JavaAst.qualified("NbtCodecs.TAG"), "NBT");
-            case "UUID" -> new Wire("java.util.UUID", JavaAst.qualified("WireCodecs.UUID_CODEC"), "UUID_CODEC");
-            case "byte[]" -> new Wire("byte[]", CodecAst.factory("byteArray", CodecAst.unbounded()), "byteArray");
+            case "Tag" -> CodecRules.bufferField("TAG");
+            case "byte[]" -> CodecRules.bufferField("BYTE_ARRAY");
+            case "String" -> new Wire("String", JavaAst.qualified("WireCodecs.STRING"), "UTF8");
             case "VecDelta" -> new MovementDeltaAnalyzer(analyzer).value();
             case "BlockState" -> new Wire("int", JavaAst.qualified("WireCodecs.VAR_INT"), "REGISTRY_BLOCK_STATE");
-            default -> null;
-        };
-    }
-
-    private Wire vectorValueType(String name) {
-        return switch (name) {
-            case "ChunkPos" ->
-                new Wire(
-                        "org.stackanvil.packetforge.commons.ChunkPosition",
-                        JavaAst.qualified("WireCodecs.CHUNK_POSITION"),
-                        "CHUNK_POSITION");
+            case "Vec3" -> Wires.VECTOR;
             case "Vec3i" ->
                 new Wire(
                         "org.stackanvil.packetforge.commons.IntVector3",
                         JavaAst.qualified("VectorCodecs.INT"),
                         "VECTOR3I");
-            case "Vec3" ->
-                new Wire(
-                        "org.stackanvil.packetforge.commons.Vector3",
-                        JavaAst.qualified("VectorCodecs.DOUBLE"),
-                        "VECTOR3");
             default -> null;
         };
     }
@@ -255,10 +220,7 @@ final class ImperativeTypes {
         var target = analyzer.index.source(analyzer.index.resolve(name, source));
         if (target.declaration() instanceof EnumDeclaration) {
             Model enumeration = analyzer.model(target.name());
-            return new Wire(
-                    enumeration.generatedName(),
-                    JavaAst.staticCall("WireCodecs", "enumOrdinal", CodecAst.values(enumeration.generatedName())),
-                    new WireShape.Reference(WireShape.Kind.ENUM, enumeration.originalName()));
+            return Wires.ordinal(enumeration);
         }
         try {
             return analyzer.codec(new FieldAccessExpr(new NameExpr(target.name()), "STREAM_CODEC"), target);

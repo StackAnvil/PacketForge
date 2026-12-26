@@ -13,12 +13,7 @@ import org.stackanvil.packetforge.generator.source.JavaAst;
 import org.stackanvil.packetforge.generator.source.SourceIndex;
 
 /** Separates a shared header from enum-selected subclass constructor payloads. */
-final class PolymorphicConstructorAnalyzer {
-    private final Analyzer analyzer;
-
-    PolymorphicConstructorAnalyzer(Analyzer analyzer) {
-        this.analyzer = analyzer;
-    }
+record PolymorphicConstructorAnalyzer(Analyzer analyzer) {
 
     private record Entry(
             List<Statement> decoded, List<Statement> encoded, String input, String output, String rawOutput) {}
@@ -138,10 +133,8 @@ final class PolymorphicConstructorAnalyzer {
     }
 
     private List<String> verifyBaseConstructor(SourceIndex.Source source, List<String> header, String typeField) {
-        var constructors = source.declaration().getMembers().stream()
-                .filter(m -> m instanceof ConstructorDeclaration c
-                        && c.getParameters().size() == header.size() + 1)
-                .map(m -> (ConstructorDeclaration) m)
+        var constructors = source.declaration().getConstructors().stream()
+                .filter(c -> c.getParameters().size() == header.size() + 1)
                 .toList();
         if (constructors.size() != 1) throw new Unsupported("Ambiguous polymorphic base constructor");
         List<String> fields = new ArrayList<>(header);

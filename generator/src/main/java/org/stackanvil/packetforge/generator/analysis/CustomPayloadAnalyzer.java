@@ -9,39 +9,27 @@ import java.util.*;
 import org.stackanvil.packetforge.generator.schema.CodecAst;
 import org.stackanvil.packetforge.generator.schema.Schema.*;
 import org.stackanvil.packetforge.generator.schema.WireShape;
+import org.stackanvil.packetforge.generator.source.AstPattern;
 import org.stackanvil.packetforge.generator.source.JavaAst;
 import org.stackanvil.packetforge.generator.source.SourceIndex;
 
 /** Recovers declared channel codecs and the bounded remaining-byte fallback. */
-final class CustomPayloadAnalyzer {
-    private final Analyzer analyzer;
-
-    CustomPayloadAnalyzer(Analyzer analyzer) {
-        this.analyzer = analyzer;
-    }
+record CustomPayloadAnalyzer(Analyzer analyzer) {
+    private static final AstPattern FALLBACK = AstPattern.expression("$$owner.codec($id, $$limit)");
+    private static final AstPattern ADD = AstPattern.statement("$list.add($$entry);");
 
     Wire lower(MethodCallExpr call, SourceIndex.Source source) {
-        if (call.getArguments().size() != 2
-                || !(call.getArgument(0) instanceof LambdaExpr fallback)
-                || fallback.getParameters().size() != 1
-                || !(fallback.getBody() instanceof ExpressionStmt body)
-                || !(body.getExpression() instanceof MethodCallExpr codec)
-                || !codec.getNameAsString().equals("codec")
-                || !codec.getScope()
-                        .map(s -> analyzer.index.resolve(s.toString(), source))
-                        .orElse("")
-                        .equals("net.minecraft.network.protocol.common.custom.DiscardedPayload")
-                || codec.getArguments().size() != 2
-                || !codec.getArgument(0)
-                        .toString()
-                        .equals(fallback.getParameter(0).getNameAsString()))
-            throw new Unsupported("Custom payload fallback is not a bounded discarded payload");
-        String limit = analyzer.integer(codec.getArgument(1), source);
+        if (call.getArguments().size() != 2) throw new Unsupported("Unexpected payload factory arity");
+        var fallback = FALLBACK.matchLambda(call.getArgument(0), "id")
+                .filter(m -> analyzer.index
+                        .resolve(m.expression("owner").toString(), source)
+                        .equals("net.minecraft.network.protocol.common.custom.DiscardedPayload"))
+                .orElseThrow(() -> new Unsupported("Custom payload fallback is not a bounded discarded payload"));
+        String limit = analyzer.integer(fallback.expression("limit"), source);
         Expression declared = call.getArgument(1);
         if (declared instanceof MethodCallExpr make
                 && make.getScope().map(Object::toString).orElse("").equals("Util")
-                && make.getNameAsString().equals("make")
-                && make.getArguments().size() == 2) {
+                && AstPattern.calls(make, "make", 2)) {
             if (!(make.getArgument(1) instanceof LambdaExpr initializer)
                     || initializer.getParameters().size() != 1)
                 throw new Unsupported("Custom payload table initializer changes its entries");
@@ -54,18 +42,11 @@ final class CustomPayloadAnalyzer {
                 var statements = initializer.getBody() instanceof BlockStmt block
                         ? block.getStatements()
                         : List.of(initializer.getBody());
-                for (var statement : statements) {
-                    if (!(statement instanceof ExpressionStmt expression)
-                            || !(expression.getExpression() instanceof MethodCallExpr add)
-                            || !add.getNameAsString().equals("add")
-                            || add.getArguments().size() != 1
-                            || !add.getScope()
-                                    .map(Object::toString)
-                                    .orElse("")
-                                    .equals(initializer.getParameter(0).getNameAsString()))
-                        throw new Unsupported("Dynamic custom payload table");
-                    entries.addArgument(add.getArgument(0).clone());
-                }
+                var names = AstPattern.bindings()
+                        .withName("list", initializer.getParameter(0).getNameAsString());
+                for (var statement : statements)
+                    entries.addArgument(ADD.require(statement, names, "Dynamic custom payload table")
+                            .expression("entry"));
                 declared = entries;
             } else if (!(initializer.getBody() instanceof BlockStmt block)
                     || !block.getStatements().isEmpty())
@@ -77,8 +58,7 @@ final class CustomPayloadAnalyzer {
                 && list.getNameAsString().equals("of")) entries = List.copyOf(list.getArguments());
         else if (declared instanceof MethodCallExpr list
                 && list.getScope().map(Object::toString).orElse("").equals("Lists")
-                && list.getNameAsString().equals("newArrayList")
-                && list.getArguments().size() == 1
+                && AstPattern.calls(list, "newArrayList", 1)
                 && list.getArgument(0) instanceof ArrayCreationExpr array
                 && array.getInitializer().isPresent())
             entries = List.copyOf(array.getInitializer().get().getValues());

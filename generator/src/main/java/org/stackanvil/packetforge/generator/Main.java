@@ -11,12 +11,16 @@ public final class Main {
 
     public static void main(String[] args) throws Exception {
         Map<String, String> options = new HashMap<>();
-        boolean strict = false;
+        boolean strict = false, counts = false;
         for (int i = 0; i < args.length; i++) {
             if (args[i].equals("--help")) {
                 System.out.println(
-                        "PacketForge --version <id> --cache <directory> --output <directory> [--sources <decompiled directory>] [--strict]\n--strict fails when any registered packet lacks a generated codec.");
+                        "PacketForge --version <id> --cache <directory> --output <directory> [--sources <decompiled directory>] [--strict] [--rule-counts]\n--strict fails when any registered packet lacks a generated codec.");
                 return;
+            }
+            if (args[i].equals("--rule-counts")) {
+                counts = true;
+                continue;
             }
             if (args[i].equals("--strict")) {
                 strict = true;
@@ -58,6 +62,7 @@ public final class Main {
                 || output.equals(Path.of("").toAbsolutePath().normalize()))
             throw new IllegalArgumentException("Output must be separate from sources, cache, and working directory");
         var result = Analyzer.analyze(input.sources());
+        if (counts) result.ruleCounts().forEach((rule, n) -> System.out.printf("%6d  %s%n", n, rule));
         var report = new Emitter()
                 .emit(
                         output,

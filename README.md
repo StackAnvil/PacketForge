@@ -198,7 +198,7 @@ Login handlers leave all packets visible to application listeners. Applications 
 
 Run `./gradlew :protocol:generateProtocol` to trace a packet from Minecraft source to Java output. The generator reads source without loading game classes.
 
-Run `./gradlew :protocol:generateProtocol` to trace a packet from Minecraft source to Java output. The generator reads source without loading game classes.
+To see which rules match the current version, run `./gradlew :generator:run --args='--rule-counts --strict'`. The generator prints counts for codec factories, model layouts and command formats. Counts include nested calls, so one packet can use a rule several times. A zero count only applies to this run. Check other supported versions and test fixtures before removing a rule.
 
 Start in `source` for Java syntax and name resolution. The `analysis` package selects codecs and builds models. `minecraft` contains the status and text rules. The `flow` package checks serialization without JavaParser or game classes. The `schema` package defines wire shapes and dependencies. Finally, `emit` builds the public Java API and resolves imports.
 
@@ -223,6 +223,8 @@ Start in `build/minecraft/26.4/sources/net/minecraft/network/protocol/game/GameP
 Use `AstPattern` for a recurring source layout. A matching factory with an invalid operand fails immediately. For a required statement pattern, the diagnostic shows the expected operation and the source that failed to match. For example, a query writer that calls `writeUtf` instead of `writeIdentifier` fails at the channel write. Check the source line and the reader before changing the pattern.
 
 `ModelExtractor` tries another rule only when the previous rule returns `Match.Absent`. A proven reader and writer mismatch returns `Match.Invalid` and stops extraction. `ModelResolver` tracks model identity and recursion. `CodecResolver`, `CompositeAnalyzer`, `ConstructorAnalyzer` and `ConstantEvaluator` handle codec expressions, composite fields, constructors and numeric limits.
+
+Use `$$body: {}` in a statement pattern to capture a complete branch or loop body. Check each captured statement before accepting the layout.
 
 Use `AstPattern.first` for alternatives and `suffix` for a trailing statement sequence. Use `refine` to match a captured expression with the same bindings. For example, `QueryPayloadFallback` checks that the lower bound, upper bound and skip call use the same length variable.
 

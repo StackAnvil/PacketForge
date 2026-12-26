@@ -103,32 +103,14 @@ final class ProgramLowerer {
 
     private void detectBoundedArrays(BlockStmt decode, String input) {
         for (var loop : decode.findAll(ForStmt.class)) {
-            if (!(loop.getCompare().orElse(null) instanceof BinaryExpr compare)
-                    || compare.getOperator() != BinaryExpr.Operator.LESS
-                    || !(compare.getRight() instanceof NameExpr count)
-                    || !(loop.getBody() instanceof BlockStmt body)
-                    || body.getStatements().isEmpty()
-                    || !body.findAll(IfStmt.class).isEmpty()
-                    || !body.findAll(BreakStmt.class).isEmpty()
-                    || !body.findAll(ContinueStmt.class).isEmpty()
-                    || !body.findAll(ReturnStmt.class).isEmpty()) continue;
-            if (!(compare.getLeft() instanceof NameExpr induction)
-                    || loop.getInitialization().size() != 1
-                    || !(loop.getInitialization().get(0) instanceof VariableDeclarationExpr initial)
-                    || initial.getVariables().size() != 1
-                    || !initial.getVariable(0).getNameAsString().equals(induction.getNameAsString())
-                    || !initial.getVariable(0)
-                            .getInitializer()
-                            .map(Object::toString)
-                            .orElse("")
-                            .equals("0")
-                    || loop.getUpdate().size() != 1
-                    || !Set.of(induction + "++", "++" + induction)
-                            .contains(loop.getUpdate().get(0).toString())
-                    || body.findAll(AssignExpr.class).stream()
-                            .anyMatch(a -> a.getTarget() instanceof NameExpr n
-                                    && Set.of(induction.getNameAsString(), count.getNameAsString())
-                                            .contains(n.getNameAsString()))) continue;
+            var match = SequenceFlow.counted(loop);
+            if (match.isEmpty() || !(match.get().expression("limit") instanceof NameExpr count)) continue;
+            var body = match.get().block("body");
+            if (body.isEmpty()
+                    || body.findFirst(IfStmt.class).isPresent()
+                    || body.findFirst(BreakStmt.class).isPresent()
+                    || body.findFirst(ContinueStmt.class).isPresent()
+                    || body.findFirst(ReturnStmt.class).isPresent()) continue;
             if (!(body.getStatement(0) instanceof ExpressionStmt expression)
                     || !(expression.getExpression() instanceof VariableDeclarationExpr values)
                     || values.getVariables().size() != 1
@@ -157,7 +139,8 @@ final class ProgramLowerer {
         for (var assignment : decode.findAll(AssignExpr.class))
             if (assignment.getTarget() instanceof FieldAccessExpr target && target.getScope() instanceof ThisExpr) {
                 try {
-                    context.fields.put(target.getNameAsString(), analyzer.read(assignment.getValue(), input, source));
+                    context.fields.put(
+                            target.getNameAsString(), analyzer.buffers.read(assignment.getValue(), input, source));
                 } catch (Unsupported ignored) {
                 }
             }

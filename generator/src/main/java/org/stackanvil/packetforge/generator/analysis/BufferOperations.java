@@ -16,34 +16,50 @@ import java.util.*;
 import org.stackanvil.packetforge.generator.schema.CodecAst;
 import org.stackanvil.packetforge.generator.schema.Schema.*;
 import org.stackanvil.packetforge.generator.schema.WireShape;
+import org.stackanvil.packetforge.generator.schema.Wires;
 import org.stackanvil.packetforge.generator.source.AstPattern;
 import org.stackanvil.packetforge.generator.source.JavaAst;
 import org.stackanvil.packetforge.generator.source.SourceIndex;
 
 /** Matches buffer reads and verifies the corresponding writer against the recovered wire shape. */
 final class BufferOperations {
-    private static final Map<String, Wire> SCALARS = Map.ofEntries(
-            Map.entry("Boolean", scalar("boolean", "BOOL")),
-            Map.entry("Byte", scalar("byte", "BYTE")),
-            Map.entry("UnsignedByte", scalar("int", "UNSIGNED_BYTE")),
-            Map.entry("Short", scalar("short", "SHORT")),
-            Map.entry("UnsignedShort", scalar("int", "UNSIGNED_SHORT")),
-            Map.entry("Int", scalar("int", "INT")),
-            Map.entry("Long", scalar("long", "LONG")),
-            Map.entry("Float", scalar("float", "FLOAT")),
-            Map.entry("Double", scalar("double", "DOUBLE")),
-            Map.entry("VarInt", scalar("int", "VAR_INT")),
-            Map.entry("ContainerId", scalar("int", "VAR_INT")),
-            Map.entry("VarLong", scalar("long", "VAR_LONG")),
-            Map.entry("LongArray", scalar("long[]", "LONG_ARRAY")),
-            Map.entry("VarIntArray", scalar("int[]", "VAR_INT_ARRAY")),
-            Map.entry("ChunkPos", scalar("org.stackanvil.packetforge.commons.ChunkPosition", "CHUNK_POSITION")),
-            Map.entry("UUID", scalar("java.util.UUID", "UUID_CODEC")),
-            Map.entry("Identifier", scalar("net.kyori.adventure.key.Key", "IDENTIFIER")),
-            Map.entry("BlockPos", scalar("org.stackanvil.packetforge.commons.BlockPosition", "BLOCK_POSITION")));
+    // A codec field is optional. Buffer methods and named codecs can be introduced independently.
+    private static final Map<String, Wire> SCALARS = new HashMap<>();
+    private static final Map<String, Wire> FIELDS = new HashMap<>();
 
-    private static Wire scalar(String type, String constant) {
-        return new Wire(type, JavaAst.field(JavaAst.name("WireCodecs"), constant), constant);
+    static {
+        define("Boolean", "boolean", "BOOL");
+        define("Byte", "byte", "BYTE");
+        define("UnsignedByte", "int", "UNSIGNED_BYTE", null);
+        define("Short", "short", "SHORT");
+        define("UnsignedShort", "int", "UNSIGNED_SHORT");
+        define("Int", "int", "INT");
+        define("Long", "long", "LONG");
+        define("Float", "float", "FLOAT");
+        define("Double", "double", "DOUBLE");
+        define("VarInt", "int", "VAR_INT");
+        define("ContainerId", "int", "VAR_INT", "CONTAINER_ID");
+        define("VarLong", "long", "VAR_LONG");
+        define("LongArray", "long[]", "LONG_ARRAY");
+        define("VarIntArray", "int[]", "VAR_INT_ARRAY", null);
+        define("ChunkPos", "org.stackanvil.packetforge.commons.ChunkPosition", "CHUNK_POSITION", null);
+        define("UUID", "java.util.UUID", "UUID_CODEC", null);
+        define("Identifier", "net.kyori.adventure.key.Key", "IDENTIFIER", null);
+        define("BlockPos", "org.stackanvil.packetforge.commons.BlockPosition", "BLOCK_POSITION", null);
+    }
+
+    private static void define(String operation, String type, String codec) {
+        define(operation, type, codec, codec);
+    }
+
+    private static void define(String operation, String type, String codec, String field) {
+        Wire wire = new Wire(type, JavaAst.field(JavaAst.name("WireCodecs"), codec), codec);
+        SCALARS.put(operation, wire);
+        if (field != null) FIELDS.put(field, wire);
+    }
+
+    static Wire field(String name) {
+        return FIELDS.get(name);
     }
 
     static Wire scalar(String operation) {
@@ -59,6 +75,48 @@ final class BufferOperations {
         this.analyzer = analyzer;
         this.index = analyzer.index;
     }
+
+    // A write has a leading value argument. All remaining arguments describe the wire.
+    private Wire operation(String name, MethodCallExpr call, int offset, SourceIndex.Source source) {
+        int count = call.getArguments().size() - offset;
+        if (count == 0) {
+            if (name.equals("ResourceKey") || name.equals("RegistryKey")) return scalar("Identifier");
+            if (name.equals("Nbt")) return NBT;
+            if (name.equals("ByteArray")) return CodecRules.bufferField("BYTE_ARRAY");
+            if (name.equals("Utf")) return string("32767");
+            return SCALARS.get(name);
+        }
+        if (count == 1 && name.equals("Utf")) return string(analyzer.integer(call.getArgument(offset), source));
+        if (count == 1 && offset == 0 && name.equals("ByteArray"))
+            return new Wire(
+                    "byte[]",
+                    CodecAst.factory("byteArray", CodecAst.number(analyzer.integer(call.getArgument(offset), source))),
+                    "byteArray");
+        return null;
+    }
+
+    Wire directWrite(MethodCallExpr call, String buffer, ImperativeContext context, ImperativeTypes types) {
+        String name = call.getNameAsString().substring(5);
+        var value = call.getArgument(0);
+        if (Set.of("Optional", "Nullable", "Collection").contains(name)
+                && value instanceof FieldAccessExpr field
+                && field.getScope() instanceof ThisExpr) {
+            var read = context.fields.get(field.getNameAsString());
+            if (read != null) return write(call, buffer, field.getNameAsString(), read, context.source);
+        }
+        if (name.equals("Enum") && call.getArguments().size() == 1) {
+            var wire = types.fieldWire(value);
+            if (wire.kind().is(WireShape.Kind.ENUM)) return wire;
+        }
+        var wire = operation(name, call, 1, context.source);
+        if (wire == null) throw new Unsupported("Unsupported imperative buffer write: " + call);
+        return wire;
+    }
+
+    static final Wire NBT = new Wire(
+            "org.stackanvil.packetforge.commons.NbtTag.Compound",
+            JavaAst.qualified("NbtCodecs.NULLABLE_COMPOUND"),
+            "NBT_COMPOUND_NULLABLE");
 
     Wire read(Expression expression, String buffer, SourceIndex.Source source) {
         if (expression instanceof CastExpr cast) {
@@ -77,15 +135,12 @@ final class BufferOperations {
             return new EntityMetadataAnalyzer(analyzer).read(helper, buffer, source);
         if (!(expression instanceof MethodCallExpr call) || call.getScope().isEmpty())
             throw new Unsupported("Unsupported read expression: " + shortText(expression));
-        if (call.getNameAsString().equals("byName")
-                && call.getArguments().size() == 2
+        if (AstPattern.calls(call, "byName", 2)
                 && call.getScope().orElse(null) instanceof FieldAccessExpr field
                 && field.getNameAsString().equals("CODEC")) {
             return namedEnum(call, field, buffer, source);
         }
-        if (call.getNameAsString().equals("decode")
-                && call.getArguments().size() == 1
-                && AstPattern.named(call.getArgument(0), buffer))
+        if (AstPattern.calls(call, "decode", 1) && AstPattern.named(call.getArgument(0), buffer))
             return analyzer.codec(call.getScope().get(), source);
         if (!AstPattern.named(call.getScope().get(), buffer)
                 && call.getArguments().size() == 1
@@ -99,25 +154,8 @@ final class BufferOperations {
                 || !call.getNameAsString().startsWith("read"))
             throw new Unsupported("Read invokes a helper or transform: " + shortText(call));
         String operation = call.getNameAsString().substring(4);
-        if (SCALARS.containsKey(operation) && call.getArguments().isEmpty()) return scalar(operation);
-        if (Set.of("RegistryKey", "ResourceKey").contains(operation)
-                && call.getArguments().isEmpty()) return scalar("Identifier");
-        if (operation.equals("Nbt") && call.getArguments().isEmpty())
-            return new Wire(
-                    "org.stackanvil.packetforge.commons.NbtTag.Compound",
-                    JavaAst.qualified("NbtCodecs.NULLABLE_COMPOUND"),
-                    "NBT_COMPOUND_NULLABLE");
-        if (operation.equals("Utf") && call.getArguments().size() <= 1)
-            return string(call.getArguments().isEmpty() ? "32767" : analyzer.integer(call.getArgument(0), source));
-        if (operation.equals("ByteArray") && call.getArguments().size() <= 1)
-            return new Wire(
-                    "byte[]",
-                    CodecAst.factory(
-                            "byteArray",
-                            call.getArguments().isEmpty()
-                                    ? CodecAst.unbounded()
-                                    : CodecAst.number(analyzer.integer(call.getArgument(0), source))),
-                    "byteArray");
+        Wire simple = operation(operation, call, 0, source);
+        if (simple != null) return simple;
         if (operation.equals("ById")
                 && call.getArguments().size() == 1
                 && call.getArgument(0) instanceof FieldAccessExpr lookup) {
@@ -139,10 +177,7 @@ final class BufferOperations {
                 && call.getArgument(0) instanceof ClassExpr type) {
             Model enumeration = analyzer.model(index.resolve(type.getTypeAsString(), source));
             if (enumeration.constants().isEmpty()) throw new Unsupported("readEnum target is not an enum");
-            return new Wire(
-                    enumeration.generatedName(),
-                    JavaAst.staticCall("WireCodecs", "enumOrdinal", CodecAst.values(enumeration.generatedName())),
-                    new WireShape.Reference(WireShape.Kind.ENUM, enumeration.originalName()));
+            return Wires.ordinal(enumeration);
         }
         if (operation.equals("Either") && call.getArguments().size() == 2)
             return either(readerFunction(call.getArgument(0), source), readerFunction(call.getArgument(1), source));
@@ -158,20 +193,17 @@ final class BufferOperations {
         if (read.kind().is(WireShape.Kind.METADATA)
                 && new EntityMetadataAnalyzer(analyzer).writes(call, buffer, field, source)) return read;
         if (call.getScope().map(Object::toString).orElse("").equals(buffer)
-                && call.getNameAsString().equals("writeById")
-                && call.getArguments().size() == 2
+                && AstPattern.calls(call, "writeById", 2)
                 && directField(call.getArgument(1)).equals(field)
                 && read.kind().is(WireShape.Kind.ENUM)) {
             return enumWriter(call, read);
         }
         if (call.getScope().isEmpty()) throw new Unsupported("Unscoped write");
-        if (call.getNameAsString().equals("write")
-                && call.getArguments().size() == 1
+        if (AstPattern.calls(call, "write", 1)
                 && AstPattern.named(call.getArgument(0), buffer)
                 && directField(call.getScope().get()).equals(field)
                 && read.kind().is(WireShape.Kind.MODEL)) return read;
-        if (call.getNameAsString().equals("encode")
-                && call.getArguments().size() == 2
+        if (AstPattern.calls(call, "encode", 2)
                 && AstPattern.named(call.getArgument(0), buffer)
                 && directField(call.getArgument(1)).equals(field))
             return analyzer.codec(call.getScope().get(), source);
@@ -180,8 +212,7 @@ final class BufferOperations {
                 && call.getNameAsString().equals("writeUtf")
                 && call.getArguments().size() >= 1
                 && call.getArgument(0) instanceof MethodCallExpr name
-                && name.getNameAsString().equals("getSerializedName")
-                && name.getArguments().isEmpty()
+                && AstPattern.calls(name, "getSerializedName", 0)
                 && name.getScope().isPresent()
                 && directField(name.getScope().get()).equals(field)) return read;
         if (read.kind().is(WireShape.Kind.ENUM_SWITCH)
@@ -204,26 +235,16 @@ final class BufferOperations {
                 || !directField(call.getArgument(0)).equals(field))
             throw new Unsupported("Writer does not serialize the matching field directly: " + shortText(call));
         String operation = call.getNameAsString().substring(5);
-        if (SCALARS.containsKey(operation) && call.getArguments().size() == 1) {
-            Wire scalar = scalar(operation);
-            // Netty writes signed and unsigned values with the same width.
-            if (operation.equals("Byte") && read.shape().equals("UNSIGNED_BYTE")) return scalar("UnsignedByte");
-            if (operation.equals("Short") && read.shape().equals("UNSIGNED_SHORT")) return scalar("UnsignedShort");
-            return scalar;
+        Wire simple = operation(operation, call, 1, source);
+        if (simple != null) {
+            // Signed and unsigned writes have identical physical widths.
+            if (operation.equals("Byte") && read.shape().equals("UNSIGNED_BYTE")
+                    || operation.equals("Short") && read.shape().equals("UNSIGNED_SHORT")) return read;
+            return simple;
         }
-        if (operation.equals("Utf") && call.getArguments().size() <= 2)
-            return string(call.getArguments().size() == 1 ? "32767" : analyzer.integer(call.getArgument(1), source));
-        if (operation.equals("ResourceKey") && call.getArguments().size() == 1) return scalar("Identifier");
-        if (operation.equals("Nbt") && call.getArguments().size() == 1)
-            return new Wire(
-                    "org.stackanvil.packetforge.commons.NbtTag.Compound",
-                    JavaAst.qualified("NbtCodecs.NULLABLE_COMPOUND"),
-                    "NBT_COMPOUND_NULLABLE");
         if (operation.equals("Enum")
                 && call.getArguments().size() == 1
                 && read.kind().is(WireShape.Kind.ENUM)) return read;
-        if (operation.equals("ByteArray") && call.getArguments().size() == 1)
-            return new Wire("byte[]", CodecAst.factory("byteArray", CodecAst.unbounded()), "byteArray");
         if (operation.equals("Either") && call.getArguments().size() == 3)
             return either(writerFunction(call.getArgument(1), source), writerFunction(call.getArgument(2), source));
         if (Set.of("Nullable", "Optional", "Collection").contains(operation)
@@ -306,16 +327,13 @@ final class BufferOperations {
                 || !values.getIdentifier().equals("values")
                 || !index.resolve(values.getScope().toString(), enumeration).equals(enumeration.name()))
             throw new Unsupported("Enum codec is not StringRepresentable.fromEnum of its own constants");
-        String nameField = analyzer.getterField(
+        String nameField = analyzer.constructors.getterField(
                 new MethodReferenceExpr(
                         new com.github.javaparser.ast.expr.TypeExpr(StaticJavaParser.parseType(enumeration.name())),
                         null,
                         "getSerializedName"),
                 enumeration);
-        var constructors = entries.getMembers().stream()
-                .filter(m -> m instanceof ConstructorDeclaration)
-                .map(m -> (ConstructorDeclaration) m)
-                .toList();
+        var constructors = entries.getConstructors();
         List<Expression> names = new ArrayList<>();
         for (var constant : entries.getEntries()) {
             Expression name = new EnumCodecAnalyzer(analyzer)

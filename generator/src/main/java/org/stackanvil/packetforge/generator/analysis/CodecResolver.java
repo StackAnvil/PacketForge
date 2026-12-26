@@ -62,14 +62,17 @@ final class CodecResolver {
     }
 
     Wire codec(Expression expression, SourceIndex.Source source) {
-        if (expression instanceof CastExpr cast) return codec(cast.getExpression(), source);
-        if (expression instanceof EnclosedExpr enclosed) return codec(enclosed.getInner(), source);
-        if (expression instanceof NameExpr bound && analyzer.bindings.containsKey(bound.getNameAsString()))
-            return analyzer.bindings.get(bound.getNameAsString());
+        return codec(expression, source, Map.of());
+    }
+
+    private Wire codec(Expression expression, SourceIndex.Source source, Map<String, Wire> locals) {
+        expression = AstPattern.unwrapped(expression);
+        if (expression instanceof NameExpr name && locals.containsKey(name.getNameAsString()))
+            return locals.get(name.getNameAsString());
         if (expression instanceof ObjectCreationExpr anonymous
                 && anonymous.getAnonymousClassBody().isPresent()) {
             var operation = CodecMethods.of(anonymous).bufferRead();
-            return analyzer.read(operation, "input", source);
+            return analyzer.buffers.read(operation, "input", source);
         }
         if (expression instanceof FieldAccessExpr access) return codecField(access, source);
         if (expression instanceof NameExpr name)
@@ -79,8 +82,9 @@ final class CodecResolver {
         if (expression instanceof MethodCallExpr unscoped
                 && unscoped.getScope().isEmpty()
                 && source.name().equals("net.minecraft.network.codec.ByteBufCodecs"))
-            return codec(unscoped.clone().setScope(new NameExpr("ByteBufCodecs")), source);
-        if (expression instanceof MethodCallExpr call && call.getScope().isPresent()) return codecCall(call, source);
+            return codec(unscoped.clone().setScope(new NameExpr("ByteBufCodecs")), source, locals);
+        if (expression instanceof MethodCallExpr call && call.getScope().isPresent())
+            return codecCall(call, source, new CodecRules.Scope(operand -> codec(operand, source, locals), e -> e));
         throw new Unsupported("Unsupported stream codec: " + shortText(expression));
     }
 
@@ -150,22 +154,25 @@ final class CodecResolver {
     }
 
     /** Resolve syntax-only rules before inspecting declarations or evaluating a factory. */
-    private Wire codecCall(MethodCallExpr call, SourceIndex.Source source) {
-        var direct = CodecRules.match(call, analyzer, source);
+    Wire codecCall(MethodCallExpr call, SourceIndex.Source source, CodecRules.Scope scope) {
+        var direct = CodecRules.match(call, analyzer, source, scope);
         if (!(direct instanceof Match.Absent)) return direct.require();
         var owner = call.getScope().orElseThrow().toString();
         String method = call.getNameAsString();
         int arity = call.getArguments().size();
         if (owner.equals("ByteBufCodecs")) {
-            Wire builtIn = bufferFactory(method, call, source);
+            Wire builtIn = bufferFactory(method, call, source, scope);
             if (builtIn != null) return builtIn;
         }
         if (owner.equals("StreamCodec")) {
-            if (method.equals("composite")) return analyzer.compositeWire(call, source);
+            if (method.equals("composite")) return analyzer.composites.compositeWire(call, source, scope.codec());
             if (method.equals("recursive") && arity == 1) return recursiveCodec(call.getArgument(0), source);
         }
-        if (method.equals("dispatch") && arity == 2) return new DispatchAnalyzer(analyzer).lower(call, source);
-        if (method.equals("map") && arity == 2) return mappedCodec(call, source);
+        if (method.equals("dispatch") && arity == 2)
+            return new DispatchAnalyzer(analyzer)
+                    .lower(call, source, scope.codec().apply(call.getScope().orElseThrow()));
+        if (method.equals("map") && arity == 2)
+            return mappedCodec(call, source, scope.codec().apply(call.getScope().orElseThrow()));
         return domainFactory(call, source, owner, method);
     }
 
@@ -214,11 +221,9 @@ final class CodecResolver {
     private Wire validatedStack(Wire inner, SourceIndex.Source item) {
         var mapCodec = item.initializer("MAP_CODEC");
         var bounds = mapCodec.findAll(MethodCallExpr.class).stream()
-                .filter(c -> c.getNameAsString().equals("intRange")
-                        && c.getArguments().size() == 2
+                .filter(c -> AstPattern.calls(c, "intRange", 2)
                         && c.getParentNode().orElse(null) instanceof MethodCallExpr parent
-                        && parent.getNameAsString().equals("optionalAlwaysPresentFieldOf")
-                        && parent.getArguments().size() == 3
+                        && AstPattern.calls(parent, "optionalAlwaysPresentFieldOf", 3)
                         && parent.getArgument(1).toString().equals("\"count\""))
                 .toList();
         if (bounds.size() != 1) throw new Unsupported("Item validation has no unambiguous count range");
@@ -245,13 +250,10 @@ final class CodecResolver {
                 CodecAst.lazy(CodecAst.model(generated)),
                 new WireShape.Reference(WireShape.Kind.MODEL, source.name()));
         return codec(
-                ObjectProjection.substitute(
-                        statement.getExpression(),
-                        Map.of(lambda.getParameter(0).getNameAsString(), analyzer.bind(reference))),
-                source);
+                statement.getExpression(), source, Map.of(lambda.getParameter(0).getNameAsString(), reference));
     }
 
-    private Wire bufferFactory(String method, MethodCallExpr call, SourceIndex.Source source) {
+    private Wire bufferFactory(String method, MethodCallExpr call, SourceIndex.Source source, CodecRules.Scope scope) {
         int arity = call.getArguments().size();
         return switch (method) {
             case "enumCodec", "sparseEnumCodec" -> new EnumCodecAnalyzer(analyzer).factory(method, call, source);
@@ -265,7 +267,9 @@ final class CodecResolver {
                     default -> null;
                 };
             case "fromCodec", "fromCodecTrusted", "fromCodecWithRegistries", "fromCodecWithRegistriesTrusted" ->
-                arity == 0 ? null : nbtFactory(call.getArgument(0), source, method.contains("Trusted"));
+                arity == 0
+                        ? null
+                        : nbtFactory(scope.scalar().apply(call.getArgument(0)), source, method.contains("Trusted"));
             default -> null;
         };
     }
@@ -278,10 +282,10 @@ final class CodecResolver {
                         "NBT:" + source.name() + "#" + value));
     }
 
-    private Wire mappedCodec(MethodCallExpr call, SourceIndex.Source source) {
+    private Wire mappedCodec(MethodCallExpr call, SourceIndex.Source source, Wire inner) {
         String decode = call.getArgument(0).toString(),
                 encode = call.getArgument(1).toString();
-        Wire inner = codec(call.getScope().get(), source);
+
         if (decode.equals("Instant::ofEpochMilli")
                 && encode.equals("Instant::toEpochMilli")
                 && inner.shape().equals("LONG"))
@@ -305,7 +309,7 @@ final class CodecResolver {
             try {
                 String targetName = index.resolve(factory.getScope().toString(), source);
                 var target = index.source(targetName);
-                String field = analyzer.getterField(call.getArgument(1), target);
+                String field = analyzer.constructors.getterField(call.getArgument(1), target);
                 String targetKey = analyzer.codecVariants.getOrDefault(targetName, targetName);
                 String targetGenerated = index.generated(targetName)
                         + (targetKey.equals(targetName) ? "" : "_" + targetKey.substring(targetName.length() + 1));
@@ -347,11 +351,10 @@ final class CodecResolver {
 
     private Wire componentTable() {
         var source = index.source("net.minecraft.core.component.TypedDataComponent");
-        return new DispatchAnalyzer(analyzer)
-                .lower(
-                        StaticJavaParser.parseExpression(
-                                        "ByteBufCodecs.registry(Registries.DATA_COMPONENT_TYPE).dispatch(TypedDataComponent::type, net.minecraft.core.component.DataComponentType::streamCodec)")
-                                .asMethodCallExpr(),
-                        source);
+        return codec(
+                StaticJavaParser.parseExpression(
+                                "ByteBufCodecs.registry(Registries.DATA_COMPONENT_TYPE).dispatch(TypedDataComponent::type, net.minecraft.core.component.DataComponentType::streamCodec)")
+                        .asMethodCallExpr(),
+                source);
     }
 }

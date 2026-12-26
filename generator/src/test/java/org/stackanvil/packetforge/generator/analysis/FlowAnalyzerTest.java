@@ -211,4 +211,16 @@ class FlowAnalyzerTest {
         new FlowAnalyzer(fields, List.of(), new JavaFlowEmitter())
                 .lower(StaticJavaParser.parseBlock(reader), StaticJavaParser.parseBlock(writer));
     }
+
+    @Test
+    void countedLoopsRequireStableIndexAndLimit() {
+        for (String body : List.of("i++;", "--count;", "i = 4;", "count += 1;")) {
+            var loop = StaticJavaParser.parseStatement("for(int i=0;i<count;i++){" + body + "}")
+                    .asForStmt();
+            assertTrue(SequenceFlow.counted(loop).isEmpty(), body);
+        }
+        var valid = StaticJavaParser.parseStatement("for(int i=0;i<count;++i) data[i]=in.readInt();")
+                .asForStmt();
+        assertTrue(SequenceFlow.counted(valid).isPresent());
+    }
 }

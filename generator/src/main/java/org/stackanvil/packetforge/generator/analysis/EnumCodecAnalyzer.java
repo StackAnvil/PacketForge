@@ -10,16 +10,12 @@ import java.util.*;
 import org.stackanvil.packetforge.generator.schema.CodecAst;
 import org.stackanvil.packetforge.generator.schema.Schema.*;
 import org.stackanvil.packetforge.generator.schema.WireShape;
+import org.stackanvil.packetforge.generator.source.AstPattern;
 import org.stackanvil.packetforge.generator.source.JavaAst;
 import org.stackanvil.packetforge.generator.source.SourceIndex;
 
 /** Resolves enum IDs, ordinal codecs, constructor fields and matching switch mappings. */
-final class EnumCodecAnalyzer {
-    private final Analyzer analyzer;
-
-    EnumCodecAnalyzer(Analyzer analyzer) {
-        this.analyzer = analyzer;
-    }
+record EnumCodecAnalyzer(Analyzer analyzer) {
 
     Wire idMapper(MethodCallExpr call, SourceIndex.Source source) {
         String idField = idField(call.getArgument(1), source);
@@ -36,8 +32,7 @@ final class EnumCodecAnalyzer {
                 if (body.getStatements().size() == 1
                         && body.getStatement(0) instanceof ReturnStmt returned
                         && returned.getExpression().orElse(null) instanceof MethodCallExpr delegated
-                        && delegated.getNameAsString().equals("apply")
-                        && delegated.getArguments().size() == 1
+                        && AstPattern.calls(delegated, "apply", 1)
                         && delegated
                                 .getArgument(0)
                                 .toString()
@@ -185,29 +180,16 @@ final class EnumCodecAnalyzer {
                                 "ByIdMap.OutOfBoundsStrategy.WRAP",
                                 "ByIdMap.OutOfBoundsStrategy.CLAMP")
                         .contains(policy)) throw new Unsupported("Unknown enum ID fallback");
-        var constructors = source.declaration().getMembers().stream()
-                .filter(m -> m instanceof ConstructorDeclaration)
-                .map(m -> (ConstructorDeclaration) m)
-                .toList();
-        if (idField.equals("$ordinal")) {
-            Model enumeration = analyzer.model(source.name());
-            return new Wire(
-                    enumeration.generatedName(),
-                    CodecAst.factory(
-                            "enumIds",
-                            CodecAst.values(enumeration.generatedName()),
-                            CodecAst.ids(java.util.stream.IntStream.range(
-                                            0, enumeration.constants().size())
-                                    .mapToObj(Integer::toString)
-                                    .toList()),
-                            JavaAst.qualified("WireCodecs.VAR_INT"),
-                            CodecAst.enumFallback(policy)),
-                    new WireShape.Reference(WireShape.Kind.ENUM, source.name()));
-        }
+        var constructors = source.declaration().getConstructors();
         List<String> ids = new ArrayList<>();
-        for (var constant : ((EnumDeclaration) source.declaration()).getEntries())
-            ids.add(analyzer.integer(
-                    constructorField(constructors, constant.getArguments(), idField, new HashSet<>()), source));
+        for (var constant : ((EnumDeclaration) source.declaration()).getEntries()) {
+            ids.add(
+                    idField.equals("$ordinal")
+                            ? Integer.toString(ids.size())
+                            : analyzer.integer(
+                                    constructorField(constructors, constant.getArguments(), idField, new HashSet<>()),
+                                    source));
+        }
         if (!sparse
                 && !ids.stream()
                         .map(Integer::parseInt)
@@ -238,8 +220,7 @@ final class EnumCodecAnalyzer {
             var initializer = source.findInitializer(list.getNameAsString()).orElse(null);
             return initializer instanceof MethodCallExpr call
                     && call.getScope().map(Object::toString).orElse("").equals("List")
-                    && call.getNameAsString().equals("of")
-                    && call.getArguments().size() == 1
+                    && AstPattern.calls(call, "of", 1)
                     && call.getArgument(0).toString().equals("values()");
         }
         return false;

@@ -70,10 +70,8 @@ final class ObjectProjection {
     }
 
     private ConstructorDeclaration constructor(SourceIndex.Source target, NodeList<Expression> arguments) {
-        var constructors = target.declaration().getMembers().stream()
-                .filter(m -> m instanceof ConstructorDeclaration c
-                        && c.getParameters().size() == arguments.size())
-                .map(m -> (ConstructorDeclaration) m)
+        var constructors = target.declaration().getConstructors().stream()
+                .filter(c -> c.getParameters().size() == arguments.size())
                 .filter(c -> parametersMatch(c, arguments))
                 .toList();
         if (constructors.size() != 1) throw new Unsupported("Ambiguous value constructor");

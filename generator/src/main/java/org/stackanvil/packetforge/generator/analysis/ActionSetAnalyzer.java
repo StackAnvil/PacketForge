@@ -11,18 +11,13 @@ import com.github.javaparser.ast.stmt.*;
 import java.util.*;
 import org.stackanvil.packetforge.generator.schema.CodecAst;
 import org.stackanvil.packetforge.generator.schema.Schema.*;
-import org.stackanvil.packetforge.generator.schema.WireShape;
+import org.stackanvil.packetforge.generator.schema.Wires;
 import org.stackanvil.packetforge.generator.source.AstPattern;
 import org.stackanvil.packetforge.generator.source.JavaAst;
 import org.stackanvil.packetforge.generator.source.SourceIndex;
 
 /** Extracts enum-held action lambdas selected by a packet-wide fixed mask. */
-final class ActionSetAnalyzer {
-    private final Analyzer analyzer;
-
-    ActionSetAnalyzer(Analyzer analyzer) {
-        this.analyzer = analyzer;
-    }
+record ActionSetAnalyzer(Analyzer analyzer) {
 
     private static final AstPattern READ = AstPattern.statement("""
             {
@@ -76,10 +71,7 @@ final class ActionSetAnalyzer {
         String enumName = shape.enumSource().name();
         var cases = actions(shape.enumeration(), shape.enumSource(), shape.builderSource());
         var enumModel = analyzer.model(enumName);
-        Wire key = new Wire(
-                enumModel.generatedName(),
-                JavaAst.staticCall("WireCodecs", "enumOrdinal", CodecAst.values(enumModel.generatedName())),
-                new WireShape.Reference(WireShape.Kind.ENUM, enumName));
+        Wire key = Wires.ordinal(enumModel);
         String table = "dispatch_" + Integer.toUnsignedString((enumName + "#action-set").hashCode());
         Wire implementation = EnumDispatch.register(
                 analyzer,

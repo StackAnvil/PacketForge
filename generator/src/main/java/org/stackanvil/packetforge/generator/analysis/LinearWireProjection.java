@@ -10,12 +10,7 @@ import org.stackanvil.packetforge.generator.source.AstPattern;
 import org.stackanvil.packetforge.generator.source.SourceIndex;
 
 /** Projects independent wire reads and writes across game-object construction and normalization. */
-final class LinearWireProjection {
-    private final Analyzer analyzer;
-
-    LinearWireProjection(Analyzer analyzer) {
-        this.analyzer = analyzer;
-    }
+record LinearWireProjection(Analyzer analyzer) {
 
     List<Field> lower(Expression codec, SourceIndex.Source source) {
         var methods = CodecMethods.resolve(codec, source);
@@ -71,7 +66,7 @@ final class LinearWireProjection {
                 MethodCallExpr projected = call.clone();
                 int argument = call.getNameAsString().equals("encode") ? 1 : 0;
                 projected.setArgument(argument, new FieldAccessExpr(new ThisExpr(), field.name()));
-                Wire encoded = analyzer.write(projected, output, field.name(), field.read(), source);
+                Wire encoded = analyzer.buffers.write(projected, output, field.name(), field.read(), source);
                 if (!field.read().type().equals(encoded.type())
                         || !field.read().shape().equals(encoded.shape()))
                     throw new Unsupported("Wire projection reader and writer operations differ at " + field.name());
@@ -96,7 +91,7 @@ final class LinearWireProjection {
 
     private Wire read(Expression expression, String input, SourceIndex.Source source) {
         try {
-            return analyzer.read(expression, input, source);
+            return analyzer.buffers.read(expression, input, source);
         } catch (Unsupported transformation) {
         }
         if (!expression.findAll(ConditionalExpr.class).isEmpty()
@@ -109,8 +104,7 @@ final class LinearWireProjection {
         var values = expression.findAll(MethodCallExpr.class).stream()
                 .filter(c -> c.getScope().map(Object::toString).orElse("").equals(input)
                                 && c.getNameAsString().startsWith("read")
-                        || c.getNameAsString().equals("decode")
-                                && c.getArguments().size() == 1
+                        || AstPattern.calls(c, "decode", 1)
                                 && c.getArgument(0).toString().equals(input))
                 .toList();
         if (values.size() != 1
@@ -118,16 +112,14 @@ final class LinearWireProjection {
                                 .filter(n -> n.getNameAsString().equals(input))
                                 .count()
                         != 1) throw new Unsupported("Projected read does not have one independent wire operation");
-        return analyzer.read(values.getFirst(), input, source);
+        return analyzer.buffers.read(values.getFirst(), input, source);
     }
 
     private boolean writes(MethodCallExpr call, String output) {
         return call.getScope().map(Object::toString).orElse("").equals(output)
                         && call.getNameAsString().startsWith("write")
                         && !call.getArguments().isEmpty()
-                || call.getNameAsString().equals("encode")
-                        && call.getArguments().size() == 2
-                        && AstPattern.named(call.getArgument(0), output);
+                || AstPattern.calls(call, "encode", 2) && AstPattern.named(call.getArgument(0), output);
     }
 
     private boolean mentions(com.github.javaparser.ast.Node node, String name) {

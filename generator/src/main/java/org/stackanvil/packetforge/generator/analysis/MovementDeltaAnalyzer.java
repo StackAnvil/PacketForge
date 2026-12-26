@@ -7,82 +7,71 @@ import com.github.javaparser.ast.expr.*;
 import com.github.javaparser.ast.stmt.*;
 import java.util.List;
 import org.stackanvil.packetforge.generator.schema.Schema.*;
+import org.stackanvil.packetforge.generator.source.AstPattern;
 
 /** Checks the dependent movement-delta layout before using its shared wire primitive. */
-final class MovementDeltaAnalyzer {
-    private final Analyzer analyzer;
+record MovementDeltaAnalyzer(Analyzer analyzer) {
 
-    MovementDeltaAnalyzer(Analyzer analyzer) {
-        this.analyzer = analyzer;
-    }
+    private static final AstPattern READ = AstPattern.statement("""
+        {
+            if ($count <= 0) {
+                short $x = $in.readShort();
+                short $y = $in.readShort();
+                short $z = $in.readShort();
+                return new VecDelta.Linear($x, $y, $z);
+            }
+            boolean $start = $in.readBoolean();
+            int $max = $in.readableBytes() / 7;
+            if ($count > $max) throw new DecoderException($$message);
+            $List $steps = new ArrayList<>($count);
+            for (int $i = 0; $i < $count; $i++) {
+                int $ticks = $in.readVarInt();
+                short $dx = $in.readShort();
+                short $dy = $in.readShort();
+                short $dz = $in.readShort();
+                $steps.add(new VecDelta.Stepped.DeltaStep($dx, $dy, $dz, $ticks));
+            }
+            return new VecDelta.Stepped($steps, $start);
+        }
+        """);
+    private static final AstPattern WRITE = AstPattern.statement("""
+        {
+            VecDelta $value = $delta;
+            while (true) {
+                switch ($value) {
+                    case VecDelta.Linear(short $x, short $y, short $z):
+                        $out.writeShort($x);
+                        $out.writeShort($y);
+                        $out.writeShort($z);
+                        break;
+                    case VecDelta.Stepped(List<VecDelta.Stepped.DeltaStep> $steps, boolean $start):
+                        $out.writeBoolean($start);
+                        for (VecDelta.Stepped.DeltaStep $step : $steps) {
+                            $out.writeVarInt($step.ticks);
+                            $out.writeShort($step.xa);
+                            $out.writeShort($step.ya);
+                            $out.writeShort($step.za);
+                        }
+                        break;
+                    default: throw new MatchException(null, null);
+                }
+                return;
+            }
+        }
+        """);
 
     Wire value() {
         var source = analyzer.index.source("net.minecraft.network.protocol.game.VecDelta");
-        var readers = source.declaration().getMethodsByName("read");
-        var writers = source.declaration().getMethodsByName("write");
-        if (readers.size() != 1
-                || writers.size() != 1
-                || readers.getFirst().getParameters().size() != 2
-                || writers.getFirst().getParameters().size() != 2)
-            throw new Unsupported("Unknown movement-delta entry points");
-        var read = readers.getFirst();
-        var write = writers.getFirst();
-        String input = read.getParameter(0).getNameAsString(),
-                output = write.getParameter(0).getNameAsString();
-        var operations = read.getBody().orElseThrow().findAll(MethodCallExpr.class).stream()
-                .filter(c -> c.getScope().map(Object::toString).orElse("").equals(input))
-                .map(MethodCallExpr::getNameAsString)
-                .toList();
-        var encoded = write.getBody().orElseThrow().findAll(MethodCallExpr.class).stream()
-                .filter(c -> c.getScope().map(Object::toString).orElse("").equals(output))
-                .map(MethodCallExpr::getNameAsString)
-                .toList();
-        if (!operations.equals(List.of(
-                        "readShort",
-                        "readShort",
-                        "readShort",
-                        "readBoolean",
-                        "readableBytes",
-                        "readVarInt",
-                        "readShort",
-                        "readShort",
-                        "readShort"))
-                || !encoded.equals(List.of(
-                        "writeShort",
-                        "writeShort",
-                        "writeShort",
-                        "writeBoolean",
-                        "writeVarInt",
-                        "writeShort",
-                        "writeShort",
-                        "writeShort"))) throw new Unsupported("Movement-delta wire operations changed");
-        String count = read.getParameter(1).getNameAsString();
-        var branches = read.getBody().get().findAll(IfStmt.class);
-        var loops = read.getBody().get().findAll(ForStmt.class);
-        if (branches.size() != 2
-                || !branches.getFirst().getCondition().toString().equals(count + " <= 0")
-                || branches.getFirst().getElseStmt().isPresent()
-                || loops.size() != 1) throw new Unsupported("Movement-delta count branches changed");
-        var loop = loops.getFirst();
-        if (!loop.getCompare().map(Object::toString).orElse("").equals("i < " + count)
-                || !loop.getInitialization().toString().equals("[int i = 0]")
-                || !loop.getUpdate().toString().equals("[i++]")
-                || !loop.getBody().findAll(IfStmt.class).isEmpty()
-                || !loop.getBody().findAll(BreakStmt.class).isEmpty()
-                || !loop.getBody().findAll(ContinueStmt.class).isEmpty())
-            throw new Unsupported("Movement-delta step traversal changed");
-        var writeArguments = write.getBody().get().findAll(MethodCallExpr.class).stream()
-                .filter(c -> c.getScope().map(Object::toString).orElse("").equals(output))
-                .map(c -> c.getArguments().toString())
-                .toList();
-        if (!writeArguments.equals(List.of(
-                "[xa]", "[ya]", "[za]", "[startImmediately]", "[step.ticks]", "[step.xa]", "[step.ya]", "[step.za]")))
-            throw new Unsupported("Movement-delta component order changed");
-        if (read.getBody().get().findAll(BinaryExpr.class).stream()
-                .noneMatch(b -> b.getOperator() == BinaryExpr.Operator.DIVIDE
-                        && b.getLeft().toString().equals(input + ".readableBytes()")
-                        && b.getRight().toString().equals("7")))
-            throw new Unsupported("Movement-delta input bound changed");
+        var read = source.method("read", 2);
+        var write = source.method("write", 2);
+        READ.require(
+                read.getBody().orElseThrow(),
+                AstPattern.parameters(read, "in", "count"),
+                "Movement-delta reader changed");
+        WRITE.require(
+                write.getBody().orElseThrow(),
+                AstPattern.parameters(write, "out", "delta"),
+                "Movement-delta writer changed");
         var linear = analyzer.index.source(source.name() + ".Linear").declaration();
         var step = analyzer.index.source(source.name() + ".Stepped.DeltaStep").declaration();
         if (!(linear instanceof RecordDeclaration a)

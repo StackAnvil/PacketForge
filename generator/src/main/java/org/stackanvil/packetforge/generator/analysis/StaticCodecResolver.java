@@ -45,20 +45,27 @@ final class StaticCodecResolver {
         this.analyzer = analyzer;
     }
 
+    private Value bound(Value value) {
+        return switch (value.expression()) {
+            case NameExpr name -> value.variables().get(name.getNameAsString());
+            case FieldAccessExpr field
+            when field.getScope() instanceof ThisExpr -> field(value, field.getNameAsString());
+            case FieldAccessExpr field
+            when field.getScope() instanceof NameExpr name && value.variables().containsKey(name.getNameAsString()) ->
+                member(value.variables().get(name.getNameAsString()), field.getNameAsString());
+            default -> null;
+        };
+    }
+
     Value resolve(Value value) {
         Expression expression = value.expression();
         if (expression instanceof EnclosedExpr enclosed) return resolve(value.child(enclosed.getInner()));
-        if (expression instanceof NameExpr name) {
-            if (value.variables().containsKey(name.getNameAsString()))
-                return resolve(value.variables().get(name.getNameAsString()));
-            return resolve(field(value, name.getNameAsString()));
-        }
+        var local = bound(value);
+        if (local != null) return resolve(local);
+        if (expression instanceof NameExpr name) return resolve(field(value, name.getNameAsString()));
         if (expression instanceof ThisExpr && value.variables().containsKey("$this"))
             return value.variables().get("$this");
         if (expression instanceof FieldAccessExpr access) {
-            if (access.getScope() instanceof ThisExpr) return resolve(field(value, access.getNameAsString()));
-            if (access.getScope() instanceof NameExpr name && value.variables().containsKey(name.getNameAsString()))
-                return resolve(member(value.variables().get(name.getNameAsString()), access.getNameAsString()));
             var source = analyzer.index.source(
                     analyzer.index.resolve(access.getScope().toString(), value.source()));
             return resolve(field(new Value(access, source), access.getNameAsString()));
@@ -127,10 +134,8 @@ final class StaticCodecResolver {
                 fields.put("$field:" + record.getParameter(i).getNameAsString(), arguments.get(i));
             return;
         }
-        var constructors = owner.declaration().getMembers().stream()
-                .filter(m -> m instanceof ConstructorDeclaration c
-                        && c.getParameters().size() == arguments.size())
-                .map(m -> (ConstructorDeclaration) m)
+        var constructors = owner.declaration().getConstructors().stream()
+                .filter(c -> c.getParameters().size() == arguments.size())
                 .toList();
         if (constructors.isEmpty() && arguments.isEmpty()) return;
         if (constructors.size() != 1) throw new Unsupported("Ambiguous static codec constructor: " + owner.name());
@@ -170,8 +175,7 @@ final class StaticCodecResolver {
         Value target = resolve(receiver);
         if (method.equals("streamCodec")
                 && target.expression() instanceof MethodCallExpr build
-                && build.getNameAsString().equals("build")
-                && build.getArguments().isEmpty())
+                && AstPattern.calls(build, "build", 0))
             return componentCodec(target.child(build.getScope().orElseThrow()));
         if (method.equals("streamCodec")
                 && target.expression() instanceof MethodCallExpr call
@@ -215,8 +219,7 @@ final class StaticCodecResolver {
     private Value componentCodec(Value value) {
         Value target = resolve(value);
         if (target.expression() instanceof MethodCallExpr apply
-                && apply.getNameAsString().equals("apply")
-                && apply.getArguments().size() == 1
+                && AstPattern.calls(apply, "apply", 1)
                 && apply.getScope().isPresent())
             return componentCodec(
                     invoke(target.child(apply.getScope().get()), List.of(target.child(apply.getArgument(0)))));
@@ -331,9 +334,7 @@ final class StaticCodecResolver {
         Value target = resolve(value);
         if (!(target.expression() instanceof MethodCallExpr call)) return null;
         String scope = call.getScope().map(Object::toString).orElse("");
-        if (scope.equals("Registry")
-                && call.getNameAsString().equals("register")
-                && call.getArguments().size() == 3) {
+        if (scope.equals("Registry") && AstPattern.calls(call, "register", 3)) {
             Value registry = target.child(call.getArgument(0));
             String key = registryKey(registry);
             return new Registration(
@@ -388,33 +389,20 @@ final class StaticCodecResolver {
     private Wire codecValue(Value value) {
         Expression expression = value.expression();
         if (expression instanceof NullLiteralExpr) throw new Rejected("Source codec requires a non-null payload codec");
-        if (expression instanceof NameExpr name && value.variables().containsKey(name.getNameAsString()))
-            return codec(value.variables().get(name.getNameAsString()));
-        if (expression instanceof FieldAccessExpr field && field.getScope() instanceof ThisExpr)
-            return codec(field(value, field.getNameAsString()));
-        if (expression instanceof FieldAccessExpr field
-                && field.getScope() instanceof NameExpr name
-                && value.variables().containsKey(name.getNameAsString()))
-            return codec(member(value.variables().get(name.getNameAsString()), field.getNameAsString()));
+        var local = bound(value);
+        if (local != null) return codec(local);
         if (expression instanceof NameExpr || expression instanceof FieldAccessExpr) {
-            boolean bound =
-                    expression instanceof NameExpr name && value.variables().containsKey(name.getNameAsString())
-                            || expression instanceof FieldAccessExpr access
-                                    && (access.getScope() instanceof ThisExpr
-                                            || access.getScope() instanceof NameExpr name
-                                                    && value.variables().containsKey(name.getNameAsString()));
-            if (!bound)
-                try {
-                    return analyzer.codec(expression, value.source());
-                } catch (Unsupported unresolved) {
-                }
-            Value resolved;
             try {
-                resolved = resolve(value);
-            } catch (Unsupported missingValue) {
                 return analyzer.codec(expression, value.source());
+            } catch (Unsupported unresolved) {
+                Value resolved;
+                try {
+                    resolved = resolve(value);
+                } catch (Unsupported missing) {
+                    throw unresolved;
+                }
+                return codec(resolved);
             }
-            return codec(resolved);
         }
         if (!(expression instanceof MethodCallExpr call)) return analyzer.codec(expression, value.source());
         String scope = call.getScope().map(Object::toString).orElse(""), method = call.getNameAsString();
@@ -440,46 +428,17 @@ final class StaticCodecResolver {
                 return codec(invoke(
                         receiver, call.getArguments().stream().map(value::child).toList()));
         }
-        MethodCallExpr translated = call.clone();
-        if (Set.of("map", "apply", "dispatch").contains(method)
-                && call.getScope().isPresent())
-            translated.setScope(analyzer.bind(codec(value.child(call.getScope().get()))));
-        boolean nativeBuffer =
-                scope.equals("ByteBufCodecs") || scope.equals("net.minecraft.network.codec.ByteBufCodecs");
-        if (scope.equals("StreamCodec") && method.equals("composite"))
-            for (int i = 0; i < call.getArguments().size() - 1; i += 2)
-                translated.setArgument(i, analyzer.bind(codec(value.child(call.getArgument(i)))));
-        if (nativeBuffer) {
-            translated.setScope(new NameExpr("ByteBufCodecs"));
-            if (method.equals("optional"))
-                translated.setArgument(0, analyzer.bind(codec(value.child(call.getArgument(0)))));
-            if (method.equals("map") && call.getArguments().size() >= 3)
-                for (int i : new int[] {1, 2})
-                    translated.setArgument(i, analyzer.bind(codec(value.child(call.getArgument(i)))));
-            if (Set.of("either", "holder").contains(method)) {
-                int first = method.equals("holder") ? 1 : 0;
-                for (int i = first; i < call.getArguments().size(); i++)
-                    translated.setArgument(i, analyzer.bind(codec(value.child(call.getArgument(i)))));
-            }
-            if (Set.of("registry", "holderRegistry").contains(method)
-                    && call.getArguments().size() == 1
-                    && call.getArgument(0) instanceof MethodCallExpr key
-                    && key.getNameAsString().equals("key"))
-                translated.setArgument(
-                        0,
-                        new FieldAccessExpr(
-                                new NameExpr("net.minecraft.core.registries.Registries"),
-                                registryKey(value.child(key.getScope().orElseThrow()))));
-            for (int i = 0; i < call.getArguments().size(); i++)
-                if (call.getArgument(i) instanceof NameExpr argument
-                        && value.variables().containsKey(argument.getNameAsString())
-                        && !Set.of("optional", "map", "holder", "either").contains(method))
-                    translated.setArgument(i, scalar(value.variables().get(argument.getNameAsString())));
-        }
-        if (nativeBuffer
+        boolean buffer = scope.equals("ByteBufCodecs") || scope.equals("net.minecraft.network.codec.ByteBufCodecs");
+        if (buffer
                 || Set.of("StreamCodec", "ResourceKey").contains(scope)
-                || Set.of("map", "apply", "dispatch").contains(method))
-            return analyzer.codec(translated, value.source());
+                || Set.of("map", "apply", "dispatch").contains(method)) {
+            if (buffer && !scope.equals("ByteBufCodecs")) call = call.clone().setScope(new NameExpr("ByteBufCodecs"));
+            return analyzer.codecs.codecCall(
+                    call,
+                    value.source(),
+                    new CodecRules.Scope(
+                            operand -> codec(value.child(operand)), operand -> scalar(value.child(operand))));
+        }
         if (call.getScope().isPresent()
                 && call.getArguments().isEmpty()
                 && call.getScope().get() instanceof NameExpr variable
@@ -505,6 +464,12 @@ final class StaticCodecResolver {
     private Expression scalar(Value value) {
         if (value.expression() instanceof NameExpr name && value.variables().containsKey(name.getNameAsString()))
             return scalar(value.variables().get(name.getNameAsString()));
-        return value.expression().clone();
+        if (value.expression() instanceof MethodCallExpr key
+                && AstPattern.calls(key, "key", 0)
+                && key.getScope().isPresent())
+            return new FieldAccessExpr(
+                    new NameExpr("net.minecraft.core.registries.Registries"),
+                    registryKey(value.child(key.getScope().get())));
+        return value.expression();
     }
 }

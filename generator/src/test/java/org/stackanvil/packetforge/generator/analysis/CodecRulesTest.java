@@ -33,7 +33,10 @@ class CodecRulesTest {
 
     private Optional<Schema.Wire> match(Fixture fixture, String expression) {
         var result = CodecRules.match(
-                StaticJavaParser.parseExpression(expression).asMethodCallExpr(), fixture.analyzer(), fixture.source());
+                StaticJavaParser.parseExpression(expression).asMethodCallExpr(),
+                fixture.analyzer(),
+                fixture.source(),
+                new CodecRules.Scope(e -> fixture.analyzer().codec(e, fixture.source()), e -> e));
         return result instanceof Match.Absent ? Optional.empty() : Optional.of(result.require());
     }
 
@@ -83,5 +86,35 @@ class CodecRulesTest {
                 () -> match(
                         fixture,
                         "ByteBufCodecs.map(ByteBufCodecs.stringUtf8(LIMIT), ByteBufCodecs.stringUtf8(LIMIT), UNKNOWN, 4)"));
+    }
+
+    @Test
+    void countsOnlySuccessfulRulesWithinTheCurrentAnalysis() throws Exception {
+        var first = fixture();
+        String pattern = "ByteBufCodecs.stringUtf8($$max)";
+        assertEquals(0, first.analyzer().ruleCounts.get(pattern));
+        match(first, "ByteBufCodecs.stringUtf8(8)").orElseThrow();
+        assertThrows(Unsupported.class, () -> match(first, "ByteBufCodecs.stringUtf8(UNKNOWN)"));
+        assertEquals(1, first.analyzer().ruleCounts.get(pattern));
+        assertEquals(0, fixture().analyzer().ruleCounts.get(pattern));
+    }
+
+    @Test
+    void resolvesScalarAndCodecOperandsInTheSameFactoryScope() throws Exception {
+        var f = fixture();
+        var resolver = new StaticCodecResolver(f.analyzer());
+        var bindings = java.util.Map.of(
+                "domain",
+                        new StaticCodecResolver.Value(
+                                StaticJavaParser.parseExpression("DamagePredicate.CODEC"), f.source()),
+                "limit", new StaticCodecResolver.Value(StaticJavaParser.parseExpression("12"), f.source()));
+        var factory = new StaticCodecResolver.Value(
+                StaticJavaParser.parseExpression("ByteBufCodecs.fromCodec(domain).apply(ByteBufCodecs.list(limit))"),
+                f.source(),
+                bindings,
+                java.util.List.of());
+        var wire = resolver.codec(factory);
+        assertEquals("list<NBT:fixture.Constants#DamagePredicate.CODEC>", wire.shape());
+        assertEquals(StaticJavaParser.parseExpression("WireCodecs.list(NbtCodecs.TAG,12)"), wire.codec());
     }
 }

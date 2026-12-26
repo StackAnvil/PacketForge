@@ -73,12 +73,12 @@ final class MinecraftJavaAdapter extends ModifierVisitor<Void> {
     }
 
     private Expression bufferRead(MethodCallExpr original) {
-        Wire wire = analyzer.read(original, buffer, source);
+        Wire wire = analyzer.buffers.read(original, buffer, source);
         return new JavaFlowEmitter.Binding(wire).decoded(decode(wire));
     }
 
     private Expression bufferWrite(MethodCallExpr call, MethodCallExpr original) {
-        Wire wire = MinecraftBufferAdapter.directWrite(context, types, original, buffer);
+        Wire wire = analyzer.buffers.directWrite(original, buffer, context, types);
         Expression argument = (Expression) call.getArgument(0).accept(this, null);
         return encode(wire, new JavaFlowEmitter.Binding(wire).coerce(argument));
     }
@@ -88,7 +88,7 @@ final class MinecraftJavaAdapter extends ModifierVisitor<Void> {
         if (movement != null) return movement;
         Expression blockState = blockState(original, scope, method);
         if (blockState != null) return blockState;
-        Expression varInt = varInt(call, original, scope, method);
+        Expression varInt = varInt(original, scope);
         if (varInt != null) return varInt;
         if (scope.equals(context.valueName)
                 && encode
@@ -97,24 +97,12 @@ final class MinecraftJavaAdapter extends ModifierVisitor<Void> {
             call.setScope(new NameExpr("value"));
             return call;
         }
-        if (method.equals("decode")
-                && original.getArguments().size() == 1
-                && AstPattern.named(original.getArgument(0), buffer)
-                && !encode) {
-            Wire wire = analyzer.codec(
+        if (AstPattern.calls(original, encode ? "encode" : "decode", encode ? 2 : 1)
+                && AstPattern.named(original.getArgument(0), buffer)) {
+            var wire = analyzer.codec(
                     original.getScope().orElseThrow(() -> new Unsupported("Incomplete serialization declaration")),
                     source);
-            return decode(wire);
-        }
-        if (method.equals("encode")
-                && original.getArguments().size() == 2
-                && AstPattern.named(original.getArgument(0), buffer)
-                && encode) {
-            Wire wire = analyzer.codec(
-                    original.getScope().orElseThrow(() -> new Unsupported("Incomplete serialization declaration")),
-                    source);
-            Expression value = (Expression) call.getArgument(1).accept(this, null);
-            return encode(wire, value);
+            return transfer(wire, call);
         }
         return enumOrdinal(call, original, method);
     }
@@ -152,24 +140,20 @@ final class MinecraftJavaAdapter extends ModifierVisitor<Void> {
         return null;
     }
 
-    private Expression varInt(MethodCallExpr call, MethodCallExpr original, String scope, String method) {
-        if (Set.of("VarInt", "VarLong").contains(scope)
-                && method.equals("read")
-                && original.getArguments().size() == 1
-                && AstPattern.named(original.getArgument(0), buffer)
-                && !encode)
-            return (Expression) new MethodCallExpr(new NameExpr(buffer), "read" + scope).accept(this, null);
-        if (Set.of("VarInt", "VarLong").contains(scope)
-                && method.equals("write")
-                && original.getArguments().size() == 2
-                && AstPattern.named(original.getArgument(0), buffer)
-                && encode)
-            return (Expression) new MethodCallExpr(
-                            new NameExpr(buffer),
-                            "write" + scope,
-                            new NodeList<>(original.getArgument(1).clone()))
-                    .accept(this, null);
-        return null;
+    private Expression transfer(Wire wire, MethodCallExpr call) {
+        return encode ? encode(wire, (Expression) call.getArgument(1).accept(this, null)) : decode(wire);
+    }
+
+    private Expression varInt(MethodCallExpr original, String scope) {
+        if (!Set.of("VarInt", "VarLong").contains(scope)
+                || !AstPattern.calls(original, encode ? "write" : "read", encode ? 2 : 1)
+                || !AstPattern.named(original.getArgument(0), buffer)) return null;
+        Wire wire = BufferOperations.scalar(scope);
+        var binding = new JavaFlowEmitter.Binding(wire);
+        return encode
+                ? encode(wire, binding.coerce((Expression)
+                        original.getArgument(1).accept(this, null)))
+                : binding.decoded(decode(wire));
     }
 
     private Expression enumOrdinal(MethodCallExpr call, MethodCallExpr original, String method) {
@@ -254,7 +238,7 @@ final class MinecraftJavaAdapter extends ModifierVisitor<Void> {
                 || !encode
                 || !(original.getScope().orElse(null) instanceof MethodCallExpr mapped)) return null;
         Field projected = types.optionalMapping(mapped);
-        Wire wire = analyzer.read(
+        Wire wire = analyzer.buffers.read(
                 new MethodCallExpr(
                         new NameExpr("input"), reference.getIdentifier().replaceFirst("write", "read")),
                 "input",
@@ -372,24 +356,12 @@ final class MinecraftJavaAdapter extends ModifierVisitor<Void> {
                 .toList();
         if (candidates.size() != 1) throw new Unsupported("Ambiguous imperative helper: " + original);
         var helper = candidates.getFirst();
-        if (!encode
-                && helper.getParameters().size() == 1
+        if (helper.getParameters().size() == (encode ? 2 : 1)
                 && buffer(helper.getParameter(0).getTypeAsString())
-                && AstPattern.named(original.getArgument(0), buffer)
-                && analyzer.index.resolve(helper.getTypeAsString(), target).equals(target.name())) {
-            Wire wire = modelWire(analyzer.model(target.name()));
-            return decode(wire);
-        }
-        if (encode
-                && helper.getParameters().size() == 2
-                && buffer(helper.getParameter(0).getTypeAsString())
-                && AstPattern.named(original.getArgument(0), buffer)
-                && analyzer.index
-                        .resolve(helper.getParameter(1).getTypeAsString(), target)
-                        .equals(target.name())) {
-            Wire wire = modelWire(analyzer.model(target.name()));
-            Expression value = (Expression) original.getArgument(1).accept(this, null);
-            return encode(wire, value);
+                && AstPattern.named(original.getArgument(0), buffer)) {
+            String type = encode ? helper.getParameter(1).getTypeAsString() : helper.getTypeAsString();
+            if (analyzer.index.resolve(type, target).equals(target.name()))
+                return transfer(modelWire(analyzer.model(target.name())), original);
         }
         String key = target.name() + ":" + method;
         String generated = "$helper_" + Integer.toUnsignedString(key.hashCode()) + "_" + method;

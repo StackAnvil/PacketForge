@@ -50,6 +50,13 @@ public final class Wires {
         };
     }
 
+    public static Wire ordinal(Model model) {
+        return new Wire(
+                model.generatedName(),
+                JavaAst.staticCall("WireCodecs", "enumOrdinal", CodecAst.values(model.generatedName())),
+                new WireShape.Reference(WireShape.Kind.ENUM, model.originalName()));
+    }
+
     public static Wire modelWire(Model model) {
         return new Wire(
                 model.generatedName(),

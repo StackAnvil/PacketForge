@@ -16,20 +16,21 @@ import java.util.function.Supplier;
 import org.stackanvil.packetforge.generator.schema.Schema.Field;
 import org.stackanvil.packetforge.generator.schema.Schema.Wire;
 import org.stackanvil.packetforge.generator.schema.WireShape;
+import org.stackanvil.packetforge.generator.source.AstPattern;
 import org.stackanvil.packetforge.generator.source.SourceIndex;
 
 /** Selects serialization rules independently of model identity, caching, and reachability. */
-final class ModelExtractor {
-    private final Analyzer analyzer;
-
-    ModelExtractor(Analyzer analyzer) {
-        this.analyzer = analyzer;
-    }
+record ModelExtractor(Analyzer analyzer) {
 
     ModelLayout extract(Expression codec, SourceIndex.Source source, String generatedName) {
         var result = specialized(codec, source, generatedName);
-        if (result instanceof Match.Absent) result = general(codec, source, generatedName);
-        return result.require();
+        if (result instanceof Match.Absent)
+            return general(codec, source, generatedName).require();
+        return analyzer.counted("layout.specialized", result.require());
+    }
+
+    private Match<ModelLayout> selected(String name, Match<ModelLayout> result) {
+        return result instanceof Match.Success ? analyzer.counted(name, result) : result;
     }
 
     private Match<ModelLayout> dedicated(Supplier<ModelLayout> rule) {
@@ -56,23 +57,25 @@ final class ModelExtractor {
 
     private Match<ModelLayout> general(Expression codec, SourceIndex.Source source, String generatedName) {
         var direct = declarative(codec, source);
-        if (!(direct instanceof Match.Absent(var reason))) return direct;
+        if (!(direct instanceof Match.Absent(var reason))) return selected("layout.declarative", direct);
         if (isStreamFactory(codec, "composite"))
-            return dedicated(() -> fieldsFromModel(analyzer.compositeWire((MethodCallExpr) codec, source)));
+            return selected(
+                    "layout.composite",
+                    dedicated(() -> fieldsFromModel(analyzer.compositeWire((MethodCallExpr) codec, source))));
 
         var failures = new StringJoiner("; ");
         failures.add(reason.isEmpty() ? "Unsupported codec declaration: " + Analyzer.shortText(codec) : reason);
         var enums = new EnumOperationAnalyzer(analyzer);
         if (enums.accepts(codec, source)) {
             var result = Match.probe(() -> ModelLayout.fields(enums.lower(codec, source)));
-            if (!(result instanceof Match.Absent(var detail))) return result;
+            if (!(result instanceof Match.Absent(var detail))) return selected("layout.enum", result);
             failures.add("enum operation: " + detail);
         }
 
         var program = imperative(codec, source, generatedName);
         switch (program) {
             case Match.Success success -> {
-                return program;
+                return analyzer.counted("layout.program", program);
             }
             case Match.Invalid(var detail) -> {
                 failures.add("imperative: " + detail);
@@ -86,7 +89,7 @@ final class ModelExtractor {
         if (CodecMethods.accepts(codec)) {
             var projection =
                     Match.probe(() -> ModelLayout.fields(new LinearWireProjection(analyzer).lower(codec, source)));
-            if (!(projection instanceof Match.Absent(var detail))) return projection;
+            if (!(projection instanceof Match.Absent(var detail))) return selected("layout.projection", projection);
             failures.add("projection: " + detail);
         }
         return new Match.Absent<>(failures.toString());
@@ -95,17 +98,17 @@ final class ModelExtractor {
     private Match<ModelLayout> declarative(Expression codec, SourceIndex.Source source) {
         if (isStreamFactory(codec, "unit")) return new Match.Success<>(ModelLayout.fields(List.of()));
         if (isStreamFactory(codec, "composite")) {
-            return Match.probe(() -> ModelLayout.fields(analyzer.composite((MethodCallExpr) codec, source)));
+            return Match.probe(() -> ModelLayout.fields(analyzer.composites.composite((MethodCallExpr) codec, source)));
         }
         if (codec instanceof MethodCallExpr call) {
             if (call.getScope().orElse(null) instanceof NameExpr scope
                     && Set.of("Packet", "StreamCodec", "CustomPacketPayload").contains(scope.getNameAsString())
                     && Set.of("codec", "ofMember").contains(call.getNameAsString())) {
-                return Match.probe(() -> ModelLayout.fields(analyzer.memberCodec(call, source)));
+                return Match.probe(() -> ModelLayout.fields(analyzer.constructors.memberCodec(call, source)));
             }
             if (isConstructorMapping(call, source)) {
                 return Match.probe(() -> {
-                    String field = analyzer.getterField(call.getArgument(1), source);
+                    String field = analyzer.constructors.getterField(call.getArgument(1), source);
                     Wire underlying = analyzer.codec(call.getScope().orElseThrow(), source);
                     return ModelLayout.fields(
                             List.of(new Field(field, Analyzer.declaredType(field, source), underlying, underlying)));
@@ -160,8 +163,7 @@ final class ModelExtractor {
     }
 
     private boolean isConstructorMapping(MethodCallExpr call, SourceIndex.Source source) {
-        return call.getNameAsString().equals("map")
-                && call.getArguments().size() == 2
+        return AstPattern.calls(call, "map", 2)
                 && call.getArgument(0) instanceof MethodReferenceExpr constructor
                 && constructor.getIdentifier().equals("new")
                 && analyzer.index

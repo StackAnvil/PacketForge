@@ -14,7 +14,7 @@ import org.stackanvil.packetforge.generator.source.JavaAst;
 import org.stackanvil.packetforge.generator.source.SourceIndex;
 
 /** Recovers the explicit serializer registration sequence and terminated data-value lists. */
-final class EntityMetadataAnalyzer {
+record EntityMetadataAnalyzer(Analyzer analyzer) {
     private static final AstPattern READ_ENTRIES = AstPattern.statement("""
         while (($index = $buffer.readUnsignedByte()) != 255) {
             $entries.add($$owner.read($buffer, $index));
@@ -23,12 +23,6 @@ final class EntityMetadataAnalyzer {
     private static final AstPattern WRITE_ENTRY = AstPattern.statement("$item.write($buffer);");
     private static final AstPattern END_ENTRIES = AstPattern.statement("$buffer.writeByte(255);");
     private static final AstPattern FIELD = AstPattern.expression("this.$field");
-
-    private final Analyzer analyzer;
-
-    EntityMetadataAnalyzer(Analyzer analyzer) {
-        this.analyzer = analyzer;
-    }
 
     Wire table() {
         var source = analyzer.index.source("net.minecraft.network.syncher.EntityDataSerializers");
@@ -60,8 +54,7 @@ final class EntityMetadataAnalyzer {
                                         .map(Object::toString)
                                         .orElse("")
                                         .equals("EntityDataSerializer")
-                                && factory.getNameAsString().equals("forValueType")
-                                && factory.getArguments().size() == 1) {
+                                && AstPattern.calls(factory, "forValueType", 1)) {
                             var type = analyzer.index.source(analyzer.index.resolve("EntityDataSerializer", source));
                             var methods = type.declaration().getMethodsByName("forValueType");
                             if (methods.size() != 1

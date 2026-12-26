@@ -11,12 +11,7 @@ import org.stackanvil.packetforge.generator.schema.WireShape;
 import org.stackanvil.packetforge.generator.source.SourceIndex;
 
 /** Recovers codecs that delegate decoding and encoding to different wire schemas. */
-final class DelegatingCodecAnalyzer {
-    private final Analyzer analyzer;
-
-    DelegatingCodecAnalyzer(Analyzer analyzer) {
-        this.analyzer = analyzer;
-    }
+record DelegatingCodecAnalyzer(Analyzer analyzer) {
 
     record Lowered(List<Field> fields, String decodeFailure) {}
 

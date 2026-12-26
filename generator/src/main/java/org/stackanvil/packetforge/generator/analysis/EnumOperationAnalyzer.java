@@ -14,12 +14,7 @@ import org.stackanvil.packetforge.generator.source.JavaAst;
 import org.stackanvil.packetforge.generator.source.SourceIndex;
 
 /** Recovers enum-held constructor decoders paired with an operation's virtual writer. */
-final class EnumOperationAnalyzer {
-    private final Analyzer analyzer;
-
-    EnumOperationAnalyzer(Analyzer analyzer) {
-        this.analyzer = analyzer;
-    }
+record EnumOperationAnalyzer(Analyzer analyzer) {
 
     boolean accepts(Expression codec, SourceIndex.Source source) {
         if (!(codec instanceof MethodCallExpr call)
@@ -29,11 +24,9 @@ final class EnumOperationAnalyzer {
                 || !reader.getIdentifier().equals("new")) {
             return false;
         }
-        return source.declaration().getMembers().stream()
-                .filter(member -> member instanceof ConstructorDeclaration constructor
-                        && constructor.getParameters().size() == 1
+        return source.declaration().getConstructors().stream()
+                .filter(constructor -> constructor.getParameters().size() == 1
                         && constructor.getParameter(0).getTypeAsString().endsWith("ByteBuf"))
-                .map(member -> (ConstructorDeclaration) member)
                 .anyMatch(constructor ->
                         constructor.getBody().getStatements().getLast().orElse(null) instanceof ExpressionStmt statement
                                 && statement.getExpression() instanceof AssignExpr assignment

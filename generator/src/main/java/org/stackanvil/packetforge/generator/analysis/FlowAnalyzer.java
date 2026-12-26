@@ -133,26 +133,10 @@ final class FlowAnalyzer {
 
         // Only canonical counted loops can be unrolled without loading or running source code.
         private Repeat repeat(ForStmt loop) {
-            if (loop.getInitialization().size() != 1
-                    || !(loop.getInitialization().get(0) instanceof VariableDeclarationExpr init)
-                    || init.getVariables().size() != 1
-                    || !init.getVariable(0).getTypeAsString().equals("int")
-                    || !(init.getVariable(0).getInitializer().orElse(null) instanceof IntegerLiteralExpr start)
-                    || start.asNumber().intValue() != 0
-                    || !(loop.getCompare().orElse(null) instanceof BinaryExpr test)
-                    || test.getOperator() != BinaryExpr.Operator.LESS
-                    || !(test.getRight() instanceof IntegerLiteralExpr size)
-                    || loop.getUpdate().size() != 1
-                    || !(loop.getUpdate().get(0) instanceof UnaryExpr update)
-                    || update.getOperator() != UnaryExpr.Operator.POSTFIX_INCREMENT)
-                throw new Unsupported("Unsupported loop or switch");
-            String index = init.getVariable(0).getNameAsString();
-            if (!test.getLeft().equals(new NameExpr(index))
-                    || !update.getExpression().equals(test.getLeft())
-                    || loop.getBody().findAll(AssignExpr.class).stream()
-                            .anyMatch(a -> a.getTarget().equals(test.getLeft())))
-                throw new Unsupported("Unsupported loop or switch");
-            return new Repeat(index, size.asNumber().intValue(), new Body(this).steps(loop.getBody()));
+            var match = SequenceFlow.counted(loop).orElseThrow(() -> new Unsupported("Unsupported loop or switch"));
+            var size = match.expression("limit", IntegerLiteralExpr.class)
+                    .orElseThrow(() -> new Unsupported("Unsupported loop or switch"));
+            return new Repeat(match.name("i"), size.asNumber().intValue(), new Body(this).steps(loop.getBody()));
         }
 
         void step(Statement statement) {

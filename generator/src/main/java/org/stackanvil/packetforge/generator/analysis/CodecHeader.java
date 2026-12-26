@@ -39,8 +39,8 @@ final class CodecHeader {
         List<Field> fields = new ArrayList<>();
         for (int i = 0; i < reads.size(); i++) {
             Read read = read(reads.get(i), source);
-            Wire readWire = analyzer.read(read.value(), input, source);
-            Wire writeWire = analyzer.write(write(writes.get(i)), output, read.name(), readWire, source);
+            Wire readWire = analyzer.buffers.read(read.value(), input, source);
+            Wire writeWire = analyzer.buffers.write(write(writes.get(i)), output, read.name(), readWire, source);
             if (!readWire.type().equals(writeWire.type()) || !readWire.shape().equals(writeWire.shape()))
                 throw new Unsupported("Codec header wire mismatch for " + read.name());
             fields.add(new Field(read.name(), read.type(), readWire, writeWire));

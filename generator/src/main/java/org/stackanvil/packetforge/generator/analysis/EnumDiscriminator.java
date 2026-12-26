@@ -21,6 +21,6 @@ record EnumDiscriminator(String name, SourceIndex.Source source, EnumDeclaration
         var source = analyzer.index.source(name);
         if (!(source.declaration() instanceof EnumDeclaration declaration))
             throw new Unsupported("Discriminator target is not an enum");
-        return new EnumDiscriminator(name, source, declaration, analyzer.read(call, input, context));
+        return new EnumDiscriminator(name, source, declaration, analyzer.buffers.read(call, input, context));
     }
 }
