@@ -21,9 +21,9 @@ import org.stackanvil.packetforge.generator.Analyzer.Model;
 
 /** Builds model declarations and codec methods without mixing Java structure with file output. */
 final class ModelJavaEmitter {
-    String emit(Model model) throws IOException {
+    CompilationUnit emit(Model model) throws IOException {
         try {
-            return declaration(model).toString();
+            return declaration(model);
         } catch (ParseProblemException failure) {
             throw new IOException("Cannot emit generated Java " + model.generatedName(), failure);
         }
@@ -39,7 +39,6 @@ final class ModelJavaEmitter {
             model.constants().forEach(declaration::addEnumConstant);
         } else {
             unit.addImport("io.netty.buffer.ByteBuf");
-            unit.addImport("org.stackanvil.packetforge.commons", false, true);
             unit.addType(record(model, simple));
         }
         return unit;

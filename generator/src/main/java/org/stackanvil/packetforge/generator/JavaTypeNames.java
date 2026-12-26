@@ -85,7 +85,7 @@ final class JavaTypeNames {
         }
     }
 
-    private static String qualified(Expression expression) {
+    static String qualified(Expression expression) {
         if (expression instanceof NameExpr name) return name.getNameAsString();
         if (expression instanceof FieldAccessExpr field) {
             String owner = qualified(field.getScope());
