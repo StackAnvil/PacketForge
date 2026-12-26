@@ -21,7 +21,9 @@ class ComponentTypesEmitterTest {
                 "fixture",
                 "fixture",
                 wire,
-                "DATA_COMPONENT_TYPE");
+                "DATA_COMPONENT_TYPE",
+                "STREAM_CODEC",
+                null);
         var failure = assertThrows(SourceIndex.Unsupported.class, () -> new ComponentTypesEmitter().emit(table));
         assertEquals("Component names collide in Java: example:some_name", failure.getMessage());
     }

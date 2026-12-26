@@ -16,6 +16,10 @@ public final class Schema {
             this(new TypeRef(type), codec, kind, projection);
         }
 
+        public Wire rename(org.stackanvil.packetforge.generator.source.JavaTypeNames symbols) {
+            return new Wire(symbols.type(type()), symbols.expression(codec()), kind, projection);
+        }
+
         public String type() {
             return javaType.toString();
         }
@@ -72,53 +76,12 @@ public final class Schema {
             String registry,
             String sourceCodecField,
             Wire fallback) {
-        public Dispatch mapWires(UnaryOperator<Wire> change) {
-            return mapCases(
-                    change,
-                    change.apply(key),
-                    change.apply(implementation),
-                    fallback == null ? null : change.apply(fallback));
-        }
-
         public Dispatch mapCases(UnaryOperator<Wire> change, Wire newKey, Wire impl, Wire other) {
             var mapped = cases.stream()
                     .map(c -> new DispatchCase(c.key(), change.apply(c.value()), c.name()))
                     .toList();
             return new Dispatch(
                     name, newKey, mapped, sourceOwner, originalExpression, impl, registry, sourceCodecField, other);
-        }
-
-        public Dispatch(
-                String name,
-                Wire key,
-                List<DispatchCase> cases,
-                String sourceOwner,
-                String originalExpression,
-                Wire implementation,
-                String registry,
-                String sourceCodecField) {
-            this(name, key, cases, sourceOwner, originalExpression, implementation, registry, sourceCodecField, null);
-        }
-
-        public Dispatch(
-                String name,
-                Wire key,
-                List<DispatchCase> cases,
-                String sourceOwner,
-                String originalExpression,
-                Wire implementation,
-                String registry) {
-            this(name, key, cases, sourceOwner, originalExpression, implementation, registry, "STREAM_CODEC");
-        }
-
-        public Dispatch(
-                String name,
-                Wire key,
-                List<DispatchCase> cases,
-                String sourceOwner,
-                String originalExpression,
-                Wire implementation) {
-            this(name, key, cases, sourceOwner, originalExpression, implementation, "");
         }
     }
 
@@ -151,96 +114,9 @@ public final class Schema {
             String factory,
             String sourceCodecField,
             String decodeFailure) {
-        public Model mapWires(UnaryOperator<Wire> change) {
-            var mapped = fields.stream()
-                    .map(f -> new Field(f.name(), f.originalType(), change.apply(f.read()), change.apply(f.write())))
-                    .toList();
-            return new Model(
-                    originalName,
-                    generatedName,
-                    mapped,
-                    constants,
-                    packet,
-                    validations,
-                    program,
-                    factory,
-                    sourceCodecField,
-                    decodeFailure);
-        }
-
-        public Model withJava(String name, List<Statement> guards, Program body) {
-            return new Model(
-                    originalName,
-                    name,
-                    fields,
-                    constants,
-                    packet,
-                    guards,
-                    body,
-                    factory,
-                    sourceCodecField,
-                    decodeFailure);
-        }
-
-        public Model(
-                String originalName,
-                String generatedName,
-                List<Field> fields,
-                List<String> constants,
-                boolean packet,
-                List<Statement> validations,
-                Program program,
-                String factory,
-                String sourceCodecField) {
-            this(
-                    originalName,
-                    generatedName,
-                    fields,
-                    constants,
-                    packet,
-                    validations,
-                    program,
-                    factory,
-                    sourceCodecField,
-                    "");
-        }
-
-        public Model(
-                String originalName,
-                String generatedName,
-                List<Field> fields,
-                List<String> constants,
-                boolean packet,
-                List<Statement> validations,
-                Program program,
-                String factory) {
-            this(originalName, generatedName, fields, constants, packet, validations, program, factory, "STREAM_CODEC");
-        }
-
-        public Model(
-                String originalName,
-                String generatedName,
-                List<Field> fields,
-                List<String> constants,
-                boolean packet,
-                List<Statement> validations,
-                Program program) {
-            this(originalName, generatedName, fields, constants, packet, validations, program, "");
-        }
-
         public Model(
                 String originalName, String generatedName, List<Field> fields, List<String> constants, boolean packet) {
-            this(originalName, generatedName, fields, constants, packet, List.of(), null);
-        }
-
-        public Model(
-                String originalName,
-                String generatedName,
-                List<Field> fields,
-                List<String> constants,
-                boolean packet,
-                List<Statement> validations) {
-            this(originalName, generatedName, fields, constants, packet, validations, null);
+            this(originalName, generatedName, fields, constants, packet, List.of(), null, "", "STREAM_CODEC", "");
         }
     }
 
@@ -259,19 +135,11 @@ public final class Schema {
             String reason,
             String generatedClass,
             ContextRule contextRule) {
-        public Registration(
-                String state,
-                String flow,
-                int id,
-                String name,
-                String originalClass,
-                String codecExpression,
-                String source,
-                int line,
-                boolean supported,
-                String reason,
-                String generatedClass) {
-            this(
+        /** A failed dependency retains its packet ID but cannot expose a codec or context rule. */
+        public Registration resolve(String target, String failure) {
+            if (!supported) return this;
+            boolean ok = failure.isEmpty();
+            return new Registration(
                     state,
                     flow,
                     id,
@@ -280,10 +148,10 @@ public final class Schema {
                     codecExpression,
                     source,
                     line,
-                    supported,
-                    reason,
-                    generatedClass,
-                    null);
+                    ok,
+                    failure,
+                    ok ? target : "",
+                    ok ? contextRule : null);
         }
     }
 }

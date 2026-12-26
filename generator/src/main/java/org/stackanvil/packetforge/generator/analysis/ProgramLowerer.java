@@ -51,10 +51,9 @@ final class ProgramLowerer {
         Set<String> used = usedFields(decode, encode);
         inferFields(decode, input, used);
         try {
-            var reader = new MinecraftJavaAdapter(context, types, input, false);
-            var writer = new MinecraftJavaAdapter(context, types, output, true);
-            var bodies = new FlowAnalyzer(List.copyOf(context.fields.keySet()), context.bindings)
-                    .lower(decode, encode, reader, writer);
+            new MinecraftJavaAdapter(context, types, input, false).prepare(decode);
+            new MinecraftJavaAdapter(context, types, output, true).prepare(encode);
+            var bodies = new FlowAnalyzer(List.copyOf(context.fields.keySet()), context.bindings).lower(decode, encode);
             if (context.bindings.operations.isEmpty()) throw new Unsupported("No wire operations");
             var layout = layout();
             return ModelLayout.program(layout, program(layout, bodies, constructorMode));

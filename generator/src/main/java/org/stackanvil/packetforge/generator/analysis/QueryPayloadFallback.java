@@ -36,7 +36,7 @@ final class QueryPayloadFallback {
             Analyzer analyzer, MethodCallExpr payloadRead, boolean answer, SourceIndex.Source source) {
         if (payloadRead.getScope().isPresent()) throw new Unsupported("Query payload reader is not a local helper");
         var forwarding = source.method(payloadRead.getNameAsString(), 2);
-        var forwarded = returned(forwarding);
+        var forwarded = AstPattern.returned(forwarding, Expression.class);
         if (!forwarding.isStatic()
                 || !(forwarded instanceof MethodCallExpr unknown)
                 || unknown.getScope().isPresent()
@@ -133,13 +133,6 @@ final class QueryPayloadFallback {
                     || !analyzer.index.resolve(value.getTypeAsString(), source).equals(discardedName))
                 throw new Unsupported("Query answer singleton transforms its value");
         }
-    }
-
-    private static Expression returned(MethodDeclaration method) {
-        var body = method.getBody().orElseThrow().getStatements();
-        if (body.size() != 1 || !(body.get(0) instanceof ReturnStmt returned))
-            throw new Unsupported("Query forwarding helper has extra operations");
-        return returned.getExpression().orElseThrow(() -> new Unsupported("Empty query helper result"));
     }
 
     private static Expression expression(Statement statement) {

@@ -8,6 +8,7 @@ import com.github.javaparser.ParseResult;
 import com.github.javaparser.ParserConfiguration;
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.NodeList;
+import com.github.javaparser.ast.body.BodyDeclaration;
 import com.github.javaparser.ast.body.Parameter;
 import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.expr.*;
@@ -16,7 +17,9 @@ import com.github.javaparser.ast.type.ClassOrInterfaceType;
 import com.github.javaparser.ast.type.Type;
 import com.github.javaparser.ast.type.UnknownType;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 /** Builds Java syntax trees. Clone operands so each use has its own parent and can be renamed independently. */
 public final class JavaAst {
@@ -24,6 +27,46 @@ public final class JavaAst {
             new JavaParser(new ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.BLEEDING_EDGE));
 
     private JavaAst() {}
+
+    private static final Map<String, BodyDeclaration<?>> MEMBERS = new HashMap<>();
+    private static final Map<String, Expression> EXPRESSIONS = new HashMap<>();
+
+    public static BodyDeclaration<?> member(String pattern, Node... arguments) {
+        return fill(
+                MEMBERS.computeIfAbsent(pattern, k -> parsed(PARSER.parseBodyDeclaration(k)))
+                        .clone(),
+                arguments);
+    }
+
+    public static Expression expression(String pattern, Node... arguments) {
+        return fill(
+                EXPRESSIONS
+                        .computeIfAbsent(pattern, k -> parsed(PARSER.parseExpression(k)))
+                        .clone(),
+                arguments);
+    }
+
+    /** Substitute typed slots on a fresh tree. Never interpret literals or inserted nodes as slots. */
+    private static <T extends Node> T fill(T root, Node[] arguments) {
+        var used = new java.util.BitSet();
+        for (var node : root.findAll(Node.class, n -> n instanceof NameExpr || n instanceof ClassOrInterfaceType)) {
+            String name =
+                    node instanceof NameExpr n ? n.getNameAsString() : ((ClassOrInterfaceType) node).getNameAsString();
+            if (!name.startsWith("$")
+                    || name.length() == 1
+                    || !name.substring(1).chars().allMatch(Character::isDigit)) continue;
+            int index = Integer.parseInt(name.substring(1));
+            if (index >= arguments.length
+                    || !(node instanceof NameExpr
+                            ? arguments[index] instanceof Expression
+                            : arguments[index] instanceof Type)
+                    || !node.replace(arguments[index].clone()))
+                throw new IllegalArgumentException("Invalid template slot " + name);
+            used.set(index);
+        }
+        if (used.cardinality() != arguments.length) throw new IllegalArgumentException("Unused Java template argument");
+        return root;
+    }
 
     public static Type type(String source) {
         return parsed(PARSER.parseType(source));
@@ -102,10 +145,6 @@ public final class JavaAst {
         return new EnclosedExpr(copy(value));
     }
 
-    public static BinaryExpr binary(BinaryExpr.Operator operator, Expression left, Expression right) {
-        return new BinaryExpr(copy(left), copy(right), operator);
-    }
-
     public static ArrayAccessExpr arrayAccess(Expression array, Expression index) {
         return new ArrayAccessExpr(copy(array), copy(index));
     }
@@ -145,10 +184,6 @@ public final class JavaAst {
 
     public static NullLiteralExpr nullValue() {
         return new NullLiteralExpr();
-    }
-
-    public static ThisExpr thisValue() {
-        return new ThisExpr();
     }
 
     public static TypePatternExpr pattern(String type, String name) {

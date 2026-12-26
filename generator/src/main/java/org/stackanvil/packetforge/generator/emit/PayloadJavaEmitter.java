@@ -73,8 +73,7 @@ final class PayloadJavaEmitter {
     }
 
     private static Statement reject(String message) {
-        return throwValue(object(
-                "IllegalArgumentException", binary(BinaryExpr.Operator.PLUS, JavaAst.string(message), name("type"))));
+        return throwValue(expression("new IllegalArgumentException($0 + type)", JavaAst.string(message)));
     }
 
     private static Statement requireValue(String value) {
@@ -93,7 +92,7 @@ final class PayloadJavaEmitter {
                 record.addMember(
                         new CompactConstructorDeclaration(local).setPublic(true).setBody(block(requireValue("value"))));
         }
-        record.addMethod("type", PUBLIC).setType(type(keyType)).setBody(block(returnValue(discriminator)));
+        record.addMember(member("public $0 type(){ return $1; }", type(keyType), discriminator));
         var lazy = CodecAst.lazy(value.codec());
         var mapped = staticCall(
                 "WireCodecs",

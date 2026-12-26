@@ -1,6 +1,5 @@
 package org.stackanvil.packetforge.generator.analysis;
 
-import static org.stackanvil.packetforge.generator.schema.Wires.modelWire;
 import static org.stackanvil.packetforge.generator.source.SourceIndex.Unsupported;
 
 import com.github.javaparser.StaticJavaParser;
@@ -118,24 +117,17 @@ record ActionSetAnalyzer(Analyzer analyzer) {
     }
 
     private Shape inspect(CodecMethods methods, SourceIndex.Source source) {
-        String input = methods.input(), output = methods.output();
-        var bindings = READ.require(
-                methods.read(), AstPattern.bindings().withName("input", input), "Unknown action mask or entry reader");
-        WRITE.require(
-                methods.write(),
-                bindings.withName("output", output),
-                "Action mask or entry writer differs from reader");
+        var bindings = methods.verify(READ, WRITE, "action mask and entries");
         String enumName = bindings.resolvedType("Action", analyzer.index, source);
         var enumSource = analyzer.index.source(enumName);
         if (!(enumSource.declaration() instanceof EnumDeclaration enumeration))
             throw new Unsupported("Action mask target is not an enum");
         var entryFactory = source.method(bindings.name("factory"), 1);
         if (!entryFactory.isStatic()) throw new Unsupported("Action entry factory must be static");
-        var entry = ENTRY_FACTORY.require(
-                entryFactory.getBody().orElseThrow(),
-                AstPattern.bindings()
-                        .withName("actions", entryFactory.getParameter(0).getNameAsString()),
-                "Action entry must transfer the UUID and traverse the selected actions in order");
+        var entry = ENTRY_FACTORY.requireMethod(
+                entryFactory,
+                "Action entry must transfer the UUID and traverse the selected actions in order",
+                "actions");
         for (String role : List.of("ReadAction", "WriteAction"))
             if (!entry.resolvesTo(role, enumName, analyzer.index, source))
                 throw new Unsupported("Entry loop uses a different enum from the action mask");
@@ -182,10 +174,9 @@ record ActionSetAnalyzer(Analyzer analyzer) {
             List<Field> fields =
                     new LinearWireProjection(analyzer).lowerBodies(reads, writes, readBuffer, writeBuffer, enumSource);
             String key = enumName + "#action-" + constant.getNameAsString(),
-                    name = MinecraftNames.generated(analyzer.index.source(enumName)) + "_" + constant.getNameAsString();
-            var model = new Model(key, name, fields, List.of(), false, List.of(), null, constant.toString(), "");
-            analyzer.models.put(key, model);
-            cases.add(new DispatchCase(constant.getNameAsString(), modelWire(model)));
+                    name = MinecraftNames.generated(enumSource) + "_" + constant.getNameAsString();
+            var payload = analyzer.projection(key, name, ModelLayout.fields(fields), constant.toString(), "");
+            cases.add(new DispatchCase(constant.getNameAsString(), payload));
         }
         return cases;
     }
@@ -193,20 +184,11 @@ record ActionSetAnalyzer(Analyzer analyzer) {
     private void verifyBuilder(SourceIndex.Source builder) {
         EnumDispatch.captures(builder.declaration(), "profileId");
         var build = builder.method("build", 0);
-        var body = build.getBody().get().getStatements();
-        if (body.size() != 1
-                || !(body.get(0) instanceof ReturnStmt returned)
-                || !(returned.getExpression().orElse(null) instanceof ObjectCreationExpr creation))
-            throw new Unsupported("Action builder has extra result operations");
+        var creation = AstPattern.returned(build, ObjectCreationExpr.class);
         var entrySource = analyzer.index.source(creation.getTypeAsString(), builder);
-        if (!(entrySource.declaration() instanceof RecordDeclaration record)
-                || creation.getArguments().size() != record.getParameters().size()
-                || record.getMembers().stream()
-                        .anyMatch(m -> m instanceof CompactConstructorDeclaration
-                                || m instanceof ConstructorDeclaration c
-                                        && c.getParameters().size()
-                                                == record.getParameters().size()))
-            throw new Unsupported("Action result is not a direct wire record");
+        var record = entrySource.wireRecord("Action result is not a direct wire record");
+        if (creation.getArguments().size() != record.getParameters().size())
+            throw new Unsupported("Action result field count differs");
         for (int i = 0; i < record.getParameters().size(); i++)
             if (!creation.getArgument(i)
                             .toString()

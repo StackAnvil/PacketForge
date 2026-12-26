@@ -14,7 +14,10 @@ final class ModelNames {
     private final Map<String, String> names = new TreeMap<>();
     private final JavaTypeNames symbols;
 
-    ModelNames(List<Model> models) {
+    private final PayloadApi api;
+
+    ModelNames(PayloadApi api, List<Model> models) {
+        this.api = api;
         var families = new TreeMap<String, List<Model>>();
         for (var model : models)
             families.computeIfAbsent(base(model), ignored -> new ArrayList<>()).add(model);
@@ -42,46 +45,57 @@ final class ModelNames {
 
     List<Registration> registrations(List<Registration> registrations) {
         return registrations.stream()
-                .map(r -> new Registration(
-                        r.state(),
-                        r.flow(),
-                        r.id(),
-                        r.name(),
-                        r.originalClass(),
-                        r.codecExpression(),
-                        r.source(),
-                        r.line(),
-                        r.supported(),
-                        r.reason(),
-                        names.getOrDefault(r.generatedClass(), r.generatedClass()),
-                        r.contextRule()))
+                .map(r -> r.resolve(names.getOrDefault(r.generatedClass(), r.generatedClass()), ""))
                 .toList();
     }
 
-    List<Dispatch> dispatches(List<Dispatch> dispatches) {
-        return dispatches.stream().map(d -> d.mapWires(w -> wire(w, symbols))).toList();
+    List<Dispatch> dispatches() {
+        return api.dispatches(symbols);
     }
 
     private Model model(Model model) {
         var localNames = new HashMap<>(names);
         localNames.put(simple(model.generatedName()), simple(names.get(model.generatedName())));
         var local = new JavaTypeNames(localNames);
+        var fields = new ArrayList<Field>();
+        record Replacement(String from, String to) {}
+        var declarations = new HashMap<String, Replacement>();
+        for (var field : model.fields()) {
+            var read = api.bind(field.read(), model.program() != null).rename(local);
+            var write = field.read() == field.write()
+                    ? read
+                    : api.bind(field.write(), model.program() != null).rename(local);
+            fields.add(new Field(field.name(), field.originalType(), read, write));
+            if (!read.type().equals(field.read().type()))
+                declarations.put(
+                        "$packetforge_" + field.name(),
+                        new Replacement(local.type(field.read().type()), read.type()));
+        }
         Program program = model.program();
-        if (program != null)
+        if (program != null) {
+            var block = local.block(program.decode());
+            for (var variable : block.findAll(com.github.javaparser.ast.body.VariableDeclarator.class)) {
+                var binding = declarations.get(variable.getNameAsString());
+                if (binding != null && variable.getTypeAsString().equals(binding.from()))
+                    variable.setType(binding.to());
+            }
             program = new Program(
-                    local.block(program.decode()),
+                    block,
                     local.block(program.encode()),
                     program.operations(),
                     program.helpers().stream().map(local::method).toList());
-        return model.mapWires(w -> wire(w, local))
-                .withJava(
-                        names.get(model.generatedName()),
-                        model.validations().stream().map(local::statement).toList(),
-                        program);
-    }
-
-    private static Wire wire(Wire wire, JavaTypeNames symbols) {
-        return new Wire(symbols.type(wire.type()), symbols.expression(wire.codec()), wire.kind(), wire.projection());
+        }
+        return new Model(
+                model.originalName(),
+                names.get(model.generatedName()),
+                List.copyOf(fields),
+                model.constants(),
+                model.packet(),
+                model.validations().stream().map(local::statement).toList(),
+                program,
+                model.factory(),
+                model.sourceCodecField(),
+                model.decodeFailure());
     }
 
     private void distinguish(String base, List<Model> models) {
@@ -110,7 +124,7 @@ final class ModelNames {
 
     private String label(Wire wire) {
         if (wire.kind().is(WireShape.Kind.REGISTRY)) return pascal(wire.kind().registryName());
-        Type type = wire.javaType().ast();
+        Type type = api.bind(wire, false).javaType().ast();
         String label = typeLabel(type);
         var codec = wire.codec();
         if (codec instanceof MethodCallExpr call

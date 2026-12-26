@@ -45,6 +45,11 @@ public sealed interface WireShape {
         return name.substring(name.lastIndexOf('.') + 1);
     }
 
+    default java.util.stream.Stream<Reference> references(Kind target) {
+        if (this instanceof Reference ref && ref.kind() == target) return java.util.stream.Stream.of(ref);
+        return children().stream().flatMap(c -> c.references(target));
+    }
+
     default boolean registryUnion() {
         return kind() == Kind.EITHER
                 && children().size() == 2

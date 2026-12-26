@@ -18,23 +18,22 @@ class JavaReferencesTest {
                 references.type("java.util.Map<" + TYPE + "[], java.util.List<" + TYPE + "Longer>>"));
         assertEquals(
                 Set.of(model(TYPE)),
-                references.expression(StaticJavaParser.parseExpression(TYPE + ".CODEC.decode(input)")));
-        assertEquals(Set.of(model(TYPE)), references.expression(StaticJavaParser.parseExpression(TYPE + ".FIRST")));
+                references.collect(StaticJavaParser.parseExpression(TYPE + ".CODEC.decode(input)")));
+        assertEquals(Set.of(model(TYPE)), references.collect(StaticJavaParser.parseExpression(TYPE + ".FIRST")));
         assertEquals(
                 Set.of(model(TYPE + "Longer")),
-                references.expression(StaticJavaParser.parseExpression(TYPE + "Longer.CODEC")));
+                references.collect(StaticJavaParser.parseExpression(TYPE + "Longer.CODEC")));
     }
 
     @Test
     void resolvesLambdasConstructorsClassLiteralsAndMethodReferences() {
         assertEquals(
-                Set.of(model(TYPE)),
-                references.expression(StaticJavaParser.parseExpression("() -> new " + TYPE + "()")));
-        assertEquals(Set.of(model(TYPE)), references.expression(StaticJavaParser.parseExpression(TYPE + ".class")));
-        assertEquals(Set.of(model(TYPE)), references.expression(StaticJavaParser.parseExpression(TYPE + "::new")));
-        assertEquals(Set.of(model(TYPE)), references.expression(StaticJavaParser.parseExpression(TYPE + "::values")));
+                Set.of(model(TYPE)), references.collect(StaticJavaParser.parseExpression("() -> new " + TYPE + "()")));
+        assertEquals(Set.of(model(TYPE)), references.collect(StaticJavaParser.parseExpression(TYPE + ".class")));
+        assertEquals(Set.of(model(TYPE)), references.collect(StaticJavaParser.parseExpression(TYPE + "::new")));
+        assertEquals(Set.of(model(TYPE)), references.collect(StaticJavaParser.parseExpression(TYPE + "::values")));
         assertEquals(
-                Set.of(model(TYPE)), references.expression(StaticJavaParser.parseExpression(TYPE + ".CODEC::decode")));
+                Set.of(model(TYPE)), references.collect(StaticJavaParser.parseExpression(TYPE + ".CODEC::decode")));
     }
 
     @Test
@@ -42,34 +41,33 @@ class JavaReferencesTest {
         var table = Set.<SchemaReference>of(new SchemaReference.Dispatch("items"));
         assertEquals(
                 table,
-                references.expression(StaticJavaParser.parseExpression(
+                references.collect(StaticJavaParser.parseExpression(
                         "org.stackanvil.packetforge.protocol.GeneratedWireCodecs.items")));
         assertEquals(
-                table, references.expression(StaticJavaParser.parseExpression("GeneratedWireCodecs.items_payloads()")));
+                table, references.collect(StaticJavaParser.parseExpression("GeneratedWireCodecs.items_payloads()")));
         assertEquals(
-                table, references.expression(StaticJavaParser.parseExpression("GeneratedWireCodecs::items_payloads")));
-        assertEquals(
-                table, references.expression(StaticJavaParser.parseExpression("GeneratedWireCodecs.items_types()")));
+                table, references.collect(StaticJavaParser.parseExpression("GeneratedWireCodecs::items_payloads")));
+        assertEquals(table, references.collect(StaticJavaParser.parseExpression("GeneratedWireCodecs.items_types()")));
     }
 
     @Test
     void ignoresStringsCommentsAndUnrelatedOwners() {
         assertEquals(
                 Set.of(),
-                references.expression(
+                references.collect(
                         StaticJavaParser.parseExpression("\"" + TYPE + ".CODEC GeneratedWireCodecs.items\"")));
         assertEquals(
                 Set.of(),
-                references.statements(StaticJavaParser.parseBlock(
+                references.collect(StaticJavaParser.parseBlock(
                         "{// " + TYPE + "\n System.out.println(\"GeneratedWireCodecs.items\");}")));
-        assertEquals(Set.of(), references.expression(StaticJavaParser.parseExpression("some.Other.items_payloads()")));
+        assertEquals(Set.of(), references.collect(StaticJavaParser.parseExpression("some.Other.items_payloads()")));
     }
 
     @Test
     void discoversMethodSignaturesAndBodiesAndReportsMalformedFragments() {
         assertEquals(
                 Set.of(model(TYPE)),
-                references.member(StaticJavaParser.parseMethodDeclaration(
+                references.collect(StaticJavaParser.parseMethodDeclaration(
                         "private static " + TYPE + " helper() { return " + TYPE + ".FIRST; }")));
         assertThrows(SourceIndex.Unsupported.class, () -> references.type("broken<"));
         assertEquals(Set.of(model(TYPE + "Missing")), references.type(TYPE + "Missing"));

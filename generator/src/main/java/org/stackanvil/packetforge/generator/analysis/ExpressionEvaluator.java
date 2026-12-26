@@ -196,20 +196,10 @@ final class ExpressionEvaluator {
                 .map(m -> (MethodDeclaration) m)
                 .toList();
         if (methods.isEmpty())
-            methods = object.source().declaration().getMethodsByName(method).stream()
-                    .filter(m -> m.getParameters().isEmpty())
-                    .toList();
-        SourceIndex.Source methodOwner = object.source();
-        while (methods.isEmpty()
-                && methodOwner.declaration() instanceof ClassOrInterfaceDeclaration clazz
-                && clazz.getExtendedTypes().size() == 1) {
-            methodOwner = analyzer.index.source(clazz.getExtendedTypes().get(0).getNameWithScope(), methodOwner);
-            methods = methodOwner.declaration().getMethodsByName(method).stream()
-                    .filter(m -> m.getParameters().isEmpty())
-                    .toList();
-        }
-        if (methods.size() != 1) throw new Unsupported("Ambiguous codec accessor: " + method);
-        return returned(methods.getFirst(), methodOwner, object.variables(), object.locals(), List.of());
+            return invoke(object.source(), method, object.variables(), object.locals(), List.of(), false);
+        if (methods.size() != 1 || !methods.getFirst().getParameters().isEmpty())
+            throw new Unsupported("Ambiguous codec accessor: " + method);
+        return returned(methods.getFirst(), object.source(), object.variables(), object.locals(), List.of());
     }
 
     private Value componentCodec(Value value) {
@@ -281,20 +271,30 @@ final class ExpressionEvaluator {
     }
 
     private Value invokeMethod(SourceIndex.Source source, String method, List<Value> arguments) {
-        var candidates = source.declaration().getMethodsByName(method).stream()
-                .filter(m -> m.isStatic()
-                        && m.getParameters().size() == arguments.size()
-                        && m.getBody().isPresent())
-                .toList();
-        if (candidates.isEmpty()
-                && source.declaration() instanceof ClassOrInterfaceDeclaration clazz
-                && clazz.getExtendedTypes().size() == 1)
-            return invokeMethod(
-                    analyzer.index.source(clazz.getExtendedTypes().get(0).getNameWithScope(), source),
-                    method,
-                    arguments);
-        if (candidates.size() != 1) throw new Unsupported("Ambiguous codec factory: " + source.name() + "." + method);
-        return returned(candidates.getFirst(), source, Map.of(), List.of(), arguments);
+        return invoke(source, method, Map.of(), List.of(), arguments, true);
+    }
+
+    private Value invoke(
+            SourceIndex.Source source,
+            String method,
+            Map<String, Value> variables,
+            List<BodyDeclaration<?>> locals,
+            List<Value> arguments,
+            boolean factory) {
+        var seen = new HashSet<String>();
+        while (seen.add(source.name())) {
+            var candidates = source.declaration().getMethodsByName(method).stream()
+                    .filter(m -> m.getParameters().size() == arguments.size()
+                            && (!factory || m.isStatic() && m.getBody().isPresent()))
+                    .toList();
+            if (candidates.size() == 1) return returned(candidates.getFirst(), source, variables, locals, arguments);
+            if (!candidates.isEmpty()
+                    || !(source.declaration() instanceof ClassOrInterfaceDeclaration clazz)
+                    || clazz.getExtendedTypes().size() != 1) break;
+            source = analyzer.index.source(clazz.getExtendedTypes().get(0).getNameWithScope(), source);
+        }
+        throw new Unsupported(
+                "Ambiguous codec " + (factory ? "factory: " : "accessor: ") + source.name() + "." + method);
     }
 
     private Value returned(
@@ -306,7 +306,9 @@ final class ExpressionEvaluator {
         Map<String, Value> variables = new HashMap<>(captures);
         for (int i = 0; i < arguments.size(); i++)
             variables.put(method.getParameter(i).getNameAsString(), arguments.get(i));
-        for (var statement : method.getBody().orElseThrow().getStatements()) {
+        for (var statement : method.getBody()
+                .orElseThrow(() -> new Unsupported("Missing codec method body"))
+                .getStatements()) {
             if (statement instanceof ExpressionStmt expression
                     && expression.getExpression() instanceof VariableDeclarationExpr declarations)
                 for (var variable : declarations.getVariables())

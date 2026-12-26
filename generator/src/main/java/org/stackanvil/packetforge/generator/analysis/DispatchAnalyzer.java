@@ -67,29 +67,24 @@ record DispatchAnalyzer(Analyzer analyzer) {
         String diagnostic = registry + "#" + accessorOwner.name() + "." + accessor.getIdentifier();
         var resolver = analyzer.evaluator;
         List<RegistrySchema.Entry> entries = new RegistrySchema(analyzer).entries(registry);
-        List<DispatchCase> cases = new ArrayList<>();
-        List<RegistryGap> gaps = new ArrayList<>();
+        var cases = new RegistrySchema.Cases();
         boolean factory = accessorOwner.declaration().getMethodsByName(accessor.getIdentifier()).stream()
                 .anyMatch(m -> m.isStatic() && m.getParameters().size() == 1);
-        for (var entry : entries) {
-            try {
-                var value = factory
-                        ? resolver.invoke(new ExpressionEvaluator.Value(accessor, source), List.of(entry.value()))
-                        : resolver.accessor(entry.value(), accessor.getIdentifier());
-                Wire codec = resolver.codec(value);
-                cases.add(new DispatchCase(Integer.toString(entry.id()), codec, entry.name()));
-            } catch (ExpressionEvaluator.Rejected rejected) {
-                Wire codec = new Wire(
-                        "org.stackanvil.packetforge.commons.Unit",
-                        CodecAst.factory("rejected", JavaAst.string(rejected.getMessage())),
-                        "REJECTED:" + rejected.getMessage());
-                cases.add(new DispatchCase(Integer.toString(entry.id()), codec, entry.name()));
-            } catch (Unsupported unsupported) {
-                gaps.add(new RegistryGap(entry.id(), entry.name(), unsupported.getMessage()));
-            }
-        }
-        analyzer.requireComplete(diagnostic, gaps);
-        return cases;
+        for (var entry : entries)
+            cases.add(entry.name(), () -> {
+                try {
+                    var value = factory
+                            ? resolver.invoke(new ExpressionEvaluator.Value(accessor, source), List.of(entry.value()))
+                            : resolver.accessor(entry.value(), accessor.getIdentifier());
+                    return resolver.codec(value);
+                } catch (ExpressionEvaluator.Rejected rejected) {
+                    return new Wire(
+                            "org.stackanvil.packetforge.commons.Unit",
+                            CodecAst.factory("rejected", JavaAst.string(rejected.getMessage())),
+                            "REJECTED:" + rejected.getMessage());
+                }
+            });
+        return cases.complete(analyzer, diagnostic);
     }
 
     private List<String> registryNames(Wire key) {
@@ -107,11 +102,7 @@ record DispatchAnalyzer(Analyzer analyzer) {
         var factories = owner.declaration().getMethodsByName(factory.getIdentifier());
         if (factories.size() != 1 || factories.getFirst().getParameters().size() != 1)
             throw new Unsupported("Ambiguous union key factory");
-        var body = factories.getFirst().getBody().orElseThrow();
-        if (body.getStatements().size() != 1 || !(body.getStatement(0) instanceof ReturnStmt returned))
-            throw new Unsupported("Union key factory has control flow");
-        Expression expression = returned.getExpression().orElseThrow();
-        expression = AstPattern.unwrapped(expression);
+        var expression = AstPattern.unwrapped(AstPattern.returned(factories.getFirst(), Expression.class));
         if (!(expression instanceof MethodCallExpr map)
                 || !map.getNameAsString().equals("map")
                 || map.getArguments().size() != 2
@@ -123,40 +114,31 @@ record DispatchAnalyzer(Analyzer analyzer) {
         List<String> registries = registryNames(key);
         if (registries.size() != 2) throw new Unsupported("Union dispatch needs two registry keys");
         var resolver = analyzer.evaluator;
-        List<DispatchCase> cases = new ArrayList<>();
-        List<RegistryGap> gaps = new ArrayList<>();
+        var cases = new RegistrySchema.Cases();
         for (int side = 0; side < 2; side++) {
             String registry = registries.get(side), prefix = side == 0 ? "left:" : "right:";
-            for (var entry : new RegistrySchema(analyzer).entries(registry))
-                try {
-                    var receiver = resolver.invoke(
-                            new ExpressionEvaluator.Value(map.getArgument(side), owner), List.of(entry.value()));
-                    Wire codec = resolver.codec(resolver.accessor(receiver, accessor.getIdentifier()));
-                    cases.add(new DispatchCase(prefix + entry.id(), codec, entry.name()));
-                } catch (Unsupported unsupported) {
-                    gaps.add(new RegistryGap(entry.id(), registry + ":" + entry.name(), unsupported.getMessage()));
-                }
+            var mapper = new ExpressionEvaluator.Value(map.getArgument(side), owner);
+            for (var entry : new RegistrySchema(analyzer).entries(registry)) {
+                cases.add(entry.id(), prefix + entry.id(), entry.name(), registry + ":" + entry.name(), () -> {
+                    var receiver = resolver.invoke(mapper, List.of(entry.value()));
+                    return resolver.codec(resolver.accessor(receiver, accessor.getIdentifier()));
+                });
+            }
         }
         String diagnostic = String.join("|", registries) + "#" + owner.name() + "." + accessor.getIdentifier();
-        analyzer.requireComplete(diagnostic, gaps);
-        return cases;
+        return cases.complete(analyzer, diagnostic);
     }
+
+    private static final AstPattern FIELD = AstPattern.expression("this.$field");
+    private static final AstPattern SUPPLIER = AstPattern.expression("this.$field.get()");
 
     private List<DispatchCase> enumeration(EnumDeclaration enumeration, String methodName, SourceIndex.Source source) {
         var methods = enumeration.getMethodsByName(methodName);
         if (methods.size() != 1) throw new Unsupported("Ambiguous enum dispatch accessor");
-        var body = methods.getFirst().getBody().orElseThrow();
-        if (body.getStatements().size() != 1 || !(body.getStatement(0) instanceof ReturnStmt returned))
-            throw new Unsupported("Enum dispatch accessor transforms its codec");
-        Expression result = returned.getExpression().orElseThrow();
-        String field;
-        if (result instanceof FieldAccessExpr access && access.getScope() instanceof ThisExpr)
-            field = access.getNameAsString();
-        else if (result instanceof MethodCallExpr call
-                && AstPattern.calls(call, "get", 0)
-                && call.getScope().orElse(null) instanceof FieldAccessExpr access
-                && access.getScope() instanceof ThisExpr) field = access.getNameAsString();
-        else throw new Unsupported("Unknown enum dispatch accessor");
+        var result = AstPattern.returned(methods.getFirst(), Expression.class);
+        var accessor = AstPattern.first(result, AstPattern.bindings(), FIELD, SUPPLIER)
+                .orElseThrow(() -> new Unsupported("Unknown enum dispatch accessor"));
+        String field = accessor.name("field");
         var constructors = enumeration.getConstructors();
         if (constructors.size() != 1) throw new Unsupported("Ambiguous enum dispatch constructor");
         var constructor = constructors.getFirst();

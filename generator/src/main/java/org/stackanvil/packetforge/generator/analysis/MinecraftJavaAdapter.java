@@ -7,7 +7,6 @@ import static org.stackanvil.packetforge.generator.source.SourceIndex.Unsupporte
 import com.github.javaparser.ast.NodeList;
 import com.github.javaparser.ast.body.EnumDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
-import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.expr.*;
 import com.github.javaparser.ast.stmt.Statement;
 import com.github.javaparser.ast.visitor.ModifierVisitor;
@@ -268,8 +267,7 @@ final class MinecraftJavaAdapter extends ModifierVisitor<Void> {
                     helperBuffer = parameter.getNameAsString();
                     parameter.setType("ByteBuf");
                 }
-            for (var variable : lowered.findAll(VariableDeclarator.class))
-                context.localTypes.put(variable.getNameAsString(), variable.getTypeAsString());
+            types.registerLocals(lowered);
             lowered.getBody()
                     .orElseThrow(() -> new Unsupported("Incomplete serialization declaration"))
                     .accept(new MinecraftJavaAdapter(context, types, helperBuffer, encode), null);

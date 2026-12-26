@@ -30,6 +30,17 @@ public final class SourceIndex {
             return parents;
         }
 
+        public RecordDeclaration wireRecord(String reason) {
+            if (!(declaration instanceof RecordDeclaration record)
+                    || record.getMembers().stream()
+                            .anyMatch(member -> member.isCompactConstructorDeclaration()
+                                    || member instanceof com.github.javaparser.ast.body.ConstructorDeclaration c
+                                            && c.getParameters().size()
+                                                    == record.getParameters().size()))
+                throw new Unsupported(reason + ": " + name);
+            return record;
+        }
+
         public Expression initializer(String field) {
             return findInitializer(field)
                     .orElseThrow(() -> new Unsupported("Missing initializer for " + name + "." + field));

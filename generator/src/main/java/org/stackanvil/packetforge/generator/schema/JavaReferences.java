@@ -4,14 +4,11 @@ import com.github.javaparser.JavaParser;
 import com.github.javaparser.ParseResult;
 import com.github.javaparser.ParserConfiguration;
 import com.github.javaparser.ast.Node;
-import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.FieldAccessExpr;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.MethodReferenceExpr;
-import com.github.javaparser.ast.expr.NameExpr;
 import com.github.javaparser.ast.expr.TypeExpr;
-import com.github.javaparser.ast.stmt.Statement;
 import com.github.javaparser.ast.type.ClassOrInterfaceType;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -37,18 +34,6 @@ final class JavaReferences {
         return cache.computeIfAbsent("type:" + source, ignored -> collect(parsed(parser.parseType(source), source)));
     }
 
-    Set<SchemaReference> expression(Expression source) {
-        return source == null ? Set.of() : collect(source);
-    }
-
-    Set<SchemaReference> statements(Statement statement) {
-        return Set.copyOf(collect(statement));
-    }
-
-    Set<SchemaReference> member(MethodDeclaration method) {
-        return Set.copyOf(collect(method));
-    }
-
     private Node parsed(ParseResult<? extends Node> result, String source) {
         if (!result.isSuccessful()) {
             throw new Unsupported("Cannot parse generated schema Java: "
@@ -57,7 +42,8 @@ final class JavaReferences {
         return result.getResult().orElseThrow();
     }
 
-    private Set<SchemaReference> collect(Node node) {
+    Set<SchemaReference> collect(Node node) {
+        if (node == null) return Set.of();
         Set<SchemaReference> references = new HashSet<>();
         for (var type : node.findAll(ClassOrInterfaceType.class)) {
             if (type.getParentNode().orElse(null) instanceof ClassOrInterfaceType parent
@@ -108,13 +94,9 @@ final class JavaReferences {
     }
 
     private static Optional<String> qualifiedName(Expression expression) {
-        if (expression instanceof NameExpr name) return Optional.of(name.getNameAsString());
-        if (expression instanceof FieldAccessExpr field) {
-            return qualifiedName(field.getScope()).map(scope -> scope + "." + field.getNameAsString());
-        }
         if (expression instanceof TypeExpr type && type.getType() instanceof ClassOrInterfaceType name) {
             return Optional.of(name.getNameWithScope());
         }
-        return Optional.empty();
+        return Optional.ofNullable(org.stackanvil.packetforge.generator.source.JavaTypeNames.qualified(expression));
     }
 }

@@ -138,9 +138,7 @@ final class ConstructorAnalyzer {
             if (methods.size() == 1
                     && methods.getFirst().getParameters().isEmpty()
                     && methods.getFirst().getBody().isPresent()) {
-                var body = methods.getFirst().getBody().orElseThrow();
-                if (body.getStatements().size() == 1 && body.getStatement(0) instanceof ReturnStmt returned)
-                    return directField(returned.getExpression().orElseThrow());
+                return directField(AstPattern.returned(methods.getFirst(), Expression.class));
             }
         }
         var accessor = FIELD_GETTER.matchLambda(expression, "value");

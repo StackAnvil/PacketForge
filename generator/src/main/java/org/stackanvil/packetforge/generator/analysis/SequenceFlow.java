@@ -93,6 +93,15 @@ final class SequenceFlow {
     record Summary(int readerPrefix, int writerPrefix, Port port, List<String> fields) {}
 
     static Optional<Summary> match(BlockStmt reader, BlockStmt writer, List<String> fields) {
+        if (reader.isEmpty()) return Optional.empty();
+        var last = reader.getStatements().getLast().orElseThrow();
+        boolean packed = last instanceof ForStmt;
+        if (!packed
+                && !(last instanceof DoStmt)
+                && reader.findFirst(ArrayCreationExpr.class).isEmpty()) return Optional.empty();
+        // Compare codec identities on copies. The program itself still holds semantic transfers.
+        reader = JavaFlowEmitter.render(reader.clone());
+        writer = JavaFlowEmitter.render(writer.clone());
         var fixed = FIXED_READ.match(reader);
         if (fixed.isPresent()) {
             var pair = FIXED_WRITE.require(writer, fixed.get(), "Fixed bytes writer changed");
@@ -102,9 +111,6 @@ final class SequenceFlow {
                 throw new Unsupported("Fixed byte length or projection changed");
             return Optional.of(new Summary(0, 0, new Port("bytes[" + size.asNumber() + "]"), fields));
         }
-        if (reader.getStatements().isEmpty()) return Optional.empty();
-        var last = reader.getStatement(reader.getStatements().size() - 1);
-        boolean packed = last instanceof ForStmt;
         if (!packed && !(last instanceof DoStmt)) return Optional.empty();
         var read = (packed ? PACKED_READ : CONTINUED_READ).suffix(reader, AstPattern.bindings());
         if (read.isEmpty()) return Optional.empty();

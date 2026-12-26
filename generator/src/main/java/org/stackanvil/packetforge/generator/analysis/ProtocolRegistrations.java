@@ -83,7 +83,7 @@ final class ProtocolRegistrations {
         String name = index.resolve(delimiter.getType().asString(), source);
         var delimiterSource = index.source(name);
         String packetName = packetName(delimiterSource);
-        Model model = new Model(name, MinecraftNames.generated(index.source(name)), List.of(), List.of(), true);
+        Model model = new Model(name, MinecraftNames.generated(delimiterSource), List.of(), List.of(), true);
         analyzer.models.put(name, model);
         registrations.add(new Registration(
                 state,
@@ -96,7 +96,8 @@ final class ProtocolRegistrations {
                 registration.getBegin().orElseThrow().line,
                 true,
                 "",
-                model.generatedName()));
+                model.generatedName(),
+                null));
     }
 
     private void packet(SourceIndex.Source source, String state, String flow, int id, MethodCallExpr registration) {
@@ -141,26 +142,10 @@ final class ProtocolRegistrations {
             if (!keys.add(registration.state() + ":" + registration.flow() + ":" + registration.id()))
                 throw new Unsupported("Duplicate protocol registration");
         var schemaGraph = new SchemaGraph(analyzer.models, List.copyOf(analyzer.dispatches.values()));
-        List<Registration> checked = new ArrayList<>();
-        for (var entry : registrations) {
-            String missing = entry.supported() ? schemaGraph.missing(entry) : "";
-            checked.add(
-                    missing.isEmpty()
-                            ? entry
-                            : new Registration(
-                                    entry.state(),
-                                    entry.flow(),
-                                    entry.id(),
-                                    entry.name(),
-                                    entry.originalClass(),
-                                    entry.codecExpression(),
-                                    entry.source(),
-                                    entry.line(),
-                                    false,
-                                    missing,
-                                    ""));
-        }
-        return List.copyOf(checked);
+        return registrations.stream()
+                .map(entry ->
+                        entry.supported() ? entry.resolve(entry.generatedClass(), schemaGraph.missing(entry)) : entry)
+                .toList();
     }
 
     private void collectChain(Expression expression, String builder, List<MethodCallExpr> chain) {

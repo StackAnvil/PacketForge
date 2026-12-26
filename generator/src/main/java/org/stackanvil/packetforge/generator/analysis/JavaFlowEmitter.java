@@ -1,6 +1,7 @@
 package org.stackanvil.packetforge.generator.analysis;
 
 import com.github.javaparser.ast.DataKey;
+import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.expr.*;
 import com.github.javaparser.ast.stmt.*;
@@ -34,46 +35,53 @@ final class JavaFlowEmitter {
     final Set<String> operations = new TreeSet<>();
     final Map<String, MethodDeclaration> helpers = new LinkedHashMap<>();
     final Map<String, List<String>> components = new HashMap<>();
-    /** One transfer supplies both the verifier's port and the runtime call.
-     * JavaParser preserves node data on clones, independent of receiver spelling. */
-    record Transfer(CodecFlow.Port port, boolean writing, boolean movement) {
+
+    /** An intrinsic carries the physical operation independently of the Java runtime codec.
+     * Its arguments stay in the tree so nested reads and helper parameters retain evaluation order. */
+    record Transfer(CodecFlow.Port port, boolean writing, boolean movement, Expression codec) {
         private static final DataKey<Transfer> KEY = new DataKey<>() {};
 
         static Optional<Transfer> of(MethodCallExpr call) {
             return call.findData(KEY);
         }
 
-        MethodCallExpr emit(Expression codec, String buffer, Expression value) {
-            String method = movement ? (writing ? "write" : "read") : (writing ? "encode" : "decode");
-            var call = JavaAst.call(codec, method, JavaAst.name(buffer));
-            if (value != null) call.addArgument(value.clone());
-            call.setData(KEY, this);
-            return call;
+        void render(MethodCallExpr call) {
+            call.setScope(codec.clone())
+                    .setName(movement ? (writing ? "write" : "read") : (writing ? "encode" : "decode"));
+            call.removeData(KEY);
         }
     }
 
-    private Transfer transfer(String shape, boolean writing, boolean movement) {
+    private MethodCallExpr transfer(String shape, Expression codec, String buffer, Expression value, boolean writing) {
         var port = new CodecFlow.Port(BufferOperations.physical(shape));
         operations.add(port.shape());
-        return new Transfer(port, writing, movement);
+        var call = new MethodCallExpr(writing ? "$write" : "$read").addArgument(JavaAst.name(buffer));
+        if (value != null) call.addArgument(value.clone());
+        call.setData(Transfer.KEY, new Transfer(port, writing, shape.equals("MOVEMENT_DELTA"), codec));
+        return call;
     }
 
     MethodCallExpr read(Wire wire, String buffer) {
-        return transfer(wire.shape(), false, false).emit(wire.codec(), buffer, null);
+        return transfer(wire.shape(), wire.codec(), buffer, null, false);
     }
 
     MethodCallExpr write(Wire wire, String buffer, Expression value) {
-        return transfer(wire.shape(), true, false).emit(wire.codec(), buffer, value);
+        return transfer(wire.shape(), wire.codec(), buffer, value, true);
     }
 
     MethodCallExpr movement(String buffer, boolean writing, Expression argument) {
-        return transfer("MOVEMENT_DELTA", writing, true).emit(JavaAst.name("MovementCodecs"), buffer, argument);
+        return transfer("MOVEMENT_DELTA", JavaAst.name("MovementCodecs"), buffer, argument, writing);
+    }
+
+    static <T extends Node> T render(T tree) {
+        for (var call : tree.findAll(MethodCallExpr.class)) Transfer.of(call).ifPresent(op -> op.render(call));
+        return tree;
     }
 
     private BlockStmt block(List<CodecFlow.Instruction<Statement>> instructions) {
         var block = new BlockStmt();
         for (var instruction : instructions) instruction.output().forEach(block::addStatement);
-        return block;
+        return render(block);
     }
 
     Bodies emit(CodecFlow.Program<Statement> program) {
@@ -82,6 +90,7 @@ final class JavaFlowEmitter {
         } catch (SymbolicExecution.Mismatch failure) {
             throw new SourceIndex.InvalidLayout(failure);
         }
+        helpers.values().forEach(JavaFlowEmitter::render);
         return new Bodies(block(program.reader()), block(program.writer()), List.copyOf(helpers.values()));
     }
 }

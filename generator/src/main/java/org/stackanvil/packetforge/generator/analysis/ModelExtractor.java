@@ -133,22 +133,14 @@ record ModelExtractor(Analyzer analyzer) {
                             List.of(new Field(field, Analyzer.declaredType(field, source), underlying, underlying)));
                 });
             }
-            if (call.getScope().isEmpty()) {
-                return Match.probe(() -> {
-                    Wire underlying = analyzer.codec(call, source);
-                    if (!underlying.kind().is(WireShape.Kind.MODEL)) {
-                        throw new Unsupported("Codec factory does not construct its declared model");
-                    }
-                    return fieldsFromModel(underlying);
-                });
-            }
         }
-        if (codec instanceof NameExpr || codec instanceof FieldAccessExpr) {
+        if (codec instanceof NameExpr
+                || codec instanceof FieldAccessExpr
+                || codec instanceof MethodCallExpr call && call.getScope().isEmpty()) {
             return Match.probe(() -> {
                 Wire underlying = analyzer.codec(codec, source);
-                if (!underlying.kind().is(WireShape.Kind.MODEL)) {
-                    throw new Unsupported("Codec alias does not construct this value");
-                }
+                if (!underlying.kind().is(WireShape.Kind.MODEL))
+                    throw new Unsupported("Codec does not construct its declared model");
                 return fieldsFromModel(underlying);
             });
         }

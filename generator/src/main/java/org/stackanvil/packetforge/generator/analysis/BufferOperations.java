@@ -6,7 +6,6 @@ import static org.stackanvil.packetforge.generator.schema.Wires.VECTOR;
 import static org.stackanvil.packetforge.generator.schema.Wires.container;
 import static org.stackanvil.packetforge.generator.schema.Wires.either;
 import static org.stackanvil.packetforge.generator.schema.Wires.modelWire;
-import static org.stackanvil.packetforge.generator.schema.Wires.string;
 import static org.stackanvil.packetforge.generator.source.SourceIndex.Unsupported;
 
 import com.github.javaparser.StaticJavaParser;
@@ -30,7 +29,41 @@ final class BufferOperations {
     private static final Map<String, String> PHYSICAL = new HashMap<>();
     private static final Map<String, Wire> TYPES = new HashMap<>();
 
+    private static final Wire NBT = new Wire(
+            "org.stackanvil.packetforge.commons.NbtTag.Compound",
+            JavaAst.qualified("NbtCodecs.NULLABLE_COMPOUND"),
+            "NBT_COMPOUND_NULLABLE");
+
+    // Each bounded operation owns its default, field alias and explicit-limit factory.
+    record Bounded(String operation, String field, String limit, java.util.function.Function<String, Wire> factory) {
+        static final Bounded UTF = new Bounded("Utf", "STRING_UTF8", "32767", Wires::string);
+        static final Bounded BYTES = new Bounded(
+                "ByteArray",
+                "BYTE_ARRAY",
+                "Integer.MAX_VALUE",
+                max -> new Wire("byte[]", CodecAst.factory("byteArray", CodecAst.number(max)), "byteArray"));
+    }
+
+    private static final List<Bounded> BOUNDED = List.of(Bounded.UTF, Bounded.BYTES);
+
     static {
+        for (var op : BOUNDED) {
+            var standard = op.factory.apply(op.limit);
+            SCALARS.put(op.operation, standard);
+            FIELDS.put(op.field, standard);
+        }
+        SCALARS.put("Nbt", NBT);
+        TYPES.put("CompoundTag", NBT);
+        TYPES.put("byte[]", scalar("ByteArray"));
+        TYPES.put("String", new Wire("String", JavaAst.qualified("WireCodecs.STRING"), "UTF8"));
+        TYPES.put("BlockState", new Wire("int", JavaAst.qualified("WireCodecs.VAR_INT"), "REGISTRY_BLOCK_STATE"));
+        TYPES.put("Vec3", VECTOR);
+        TYPES.put(
+                "Vec3i",
+                new Wire(
+                        "org.stackanvil.packetforge.commons.IntVector3",
+                        JavaAst.qualified("VectorCodecs.INT"),
+                        "VECTOR3I"));
         define("Boolean", "boolean", "BOOL");
         define("Byte", "byte", "BYTE");
         unsigned("Byte", null);
@@ -49,6 +82,8 @@ final class BufferOperations {
         define("UUID", "java.util.UUID", "UUID_CODEC", null);
         define("Identifier", "net.kyori.adventure.key.Key", "IDENTIFIER", null);
         define("BlockPos", "org.stackanvil.packetforge.commons.BlockPosition", "BLOCK_POSITION", null);
+        SCALARS.put("ResourceKey", scalar("Identifier"));
+        SCALARS.put("RegistryKey", scalar("Identifier"));
     }
 
     private static void define(String operation, String type, String codec) {
@@ -99,28 +134,18 @@ final class BufferOperations {
     // A write has a leading value argument. All remaining arguments describe the wire.
     private Wire operation(String name, MethodCallExpr call, int offset, SourceIndex.Source source) {
         int count = call.getArguments().size() - offset;
-        if (count == 0) return simple(name);
-        if (count == 1 && name.equals("Utf")) return string(analyzer.integer(call.getArgument(offset), source));
-        if (count == 1 && offset == 0 && name.equals("ByteArray"))
-            return new Wire(
-                    "byte[]",
-                    CodecAst.factory("byteArray", CodecAst.number(analyzer.integer(call.getArgument(offset), source))),
-                    "byteArray");
+        if (count == 0) return SCALARS.get(name);
+        if (count == 1)
+            for (var op : BOUNDED)
+                if (name.equals(op.operation) && (offset == 0 || op == Bounded.UTF))
+                    return op.factory.apply(analyzer.integer(call.getArgument(offset), source));
         return null;
-    }
-
-    private Wire simple(String name) {
-        if (name.equals("ResourceKey") || name.equals("RegistryKey")) return scalar("Identifier");
-        if (name.equals("Nbt")) return NBT;
-        if (name.equals("ByteArray")) return CodecRules.bufferField("BYTE_ARRAY");
-        if (name.equals("Utf")) return string("32767");
-        return SCALARS.get(name);
     }
 
     Wire directWrite(MethodCallExpr call, String buffer, ImperativeContext context, ImperativeTypes types) {
         String name = call.getNameAsString().substring(5);
         var value = call.getArgument(0);
-        if (Set.of("Optional", "Nullable", "Collection").contains(name)
+        if (WRITERS.containsKey(name)
                 && value instanceof FieldAccessExpr field
                 && field.getScope() instanceof ThisExpr) {
             var read = context.fields.get(field.getNameAsString());
@@ -134,11 +159,6 @@ final class BufferOperations {
         if (wire == null) throw new Unsupported("Unsupported imperative buffer write: " + call);
         return wire;
     }
-
-    static final Wire NBT = new Wire(
-            "org.stackanvil.packetforge.commons.NbtTag.Compound",
-            JavaAst.qualified("NbtCodecs.NULLABLE_COMPOUND"),
-            "NBT_COMPOUND_NULLABLE");
 
     Wire read(Expression expression, String buffer, SourceIndex.Source source) {
         if (expression instanceof CastExpr cast) {
@@ -154,7 +174,7 @@ final class BufferOperations {
                 && helper.getScope().isEmpty()
                 && helper.getArguments().size() == 1
                 && AstPattern.named(helper.getArgument(0), buffer))
-            return new EntityMetadataAnalyzer(analyzer).read(helper, buffer, source);
+            return new EntityMetadataAnalyzer(analyzer).read(helper, source);
         if (!(expression instanceof MethodCallExpr call) || call.getScope().isEmpty())
             throw new Unsupported("Unsupported read expression: " + shortText(expression));
         if (AstPattern.calls(call, "byName", 2)
@@ -204,6 +224,11 @@ final class BufferOperations {
         return compound(operation, call, 0, source);
     }
 
+    private static final Map<String, String> READERS =
+            Map.of("Optional", "optional", "Nullable", "nullable", "List", "list");
+    private static final Map<String, String> WRITERS =
+            Map.of("Optional", "optional", "Nullable", "nullable", "Collection", "list");
+
     // Read takes codec functions directly. Write prefixes them with the value being sent.
     private Wire compound(String operation, MethodCallExpr call, int offset, SourceIndex.Source source) {
         boolean writing = offset == 1;
@@ -211,16 +236,9 @@ final class BufferOperations {
         java.util.function.Function<Expression, Wire> resolve = e -> function(e, source, writing);
         if (count == 2 && operation.equals("Either"))
             return either(resolve.apply(call.getArgument(offset)), resolve.apply(call.getArgument(offset + 1)));
-        if (count == 1) {
-            var kind = switch (operation) {
-                case "Optional" -> "optional";
-                case "Nullable" -> "nullable";
-                case "Collection" -> writing ? "list" : null;
-                case "List" -> writing ? null : "list";
-                default -> null;
-            };
-            if (kind != null) return container(kind, resolve.apply(call.getArgument(offset)), "Integer.MAX_VALUE");
-        }
+        var kind = (writing ? WRITERS : READERS).get(operation);
+        if (count == 1 && kind != null)
+            return container(kind, resolve.apply(call.getArgument(offset)), "Integer.MAX_VALUE");
         throw new Unsupported("Unsupported buffer " + (writing ? "write: " : "read: ") + shortText(call));
     }
 
@@ -335,7 +353,7 @@ final class BufferOperations {
                 return modelWire(analyzer.model(index.resolve(owner, source)));
             String prefix = writing ? "write" : "read";
             if (CodecMethods.buffer(owner) && method.startsWith(prefix)) {
-                var wire = simple(method.substring(prefix.length()));
+                var wire = SCALARS.get(method.substring(prefix.length()));
                 if (wire != null) return wire;
                 throw new Unsupported("Unknown buffer operation: " + method);
             }

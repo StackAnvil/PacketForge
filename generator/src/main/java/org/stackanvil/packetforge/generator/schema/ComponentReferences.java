@@ -29,25 +29,9 @@ public final class ComponentReferences {
         return component(shape) || shape.children().stream().anyMatch(ComponentReferences::uses);
     }
 
-    public List<Model> models(List<Model> models) {
-        return models.stream().map(this::model).toList();
-    }
-
-    private Model model(Model model) {
-        var result = model.mapWires(this::wire);
-        if (model.program() != null && !result.fields().equals(model.fields()))
-            throw new Unsupported("Unknown imperative component reference layout: " + model.originalName());
-        return result;
-    }
-
-    public List<Dispatch> dispatches(List<Dispatch> tables) {
-        return tables.stream()
-                .map(d -> d.mapCases(this::wire, d.key(), d.implementation(), d.fallback()))
-                .toList();
-    }
-
-    private Wire wire(Wire wire) {
+    public Wire bind(Wire wire, boolean imperative) {
         if (!uses(wire.kind())) return wire;
+        if (imperative) throw new Unsupported("Unknown imperative component reference layout: " + wire.shape());
         if (table.isEmpty())
             throw new Unsupported("Unresolved component registry for public reference: " + wire.shape());
         var value = lower(wire.javaType().ast(), wire.codec(), wire.kind());

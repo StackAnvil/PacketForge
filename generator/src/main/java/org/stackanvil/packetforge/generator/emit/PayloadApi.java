@@ -1,13 +1,13 @@
 package org.stackanvil.packetforge.generator.emit;
 
-import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.type.ClassOrInterfaceType;
 import java.util.*;
-import java.util.regex.Pattern;
 import org.stackanvil.packetforge.generator.schema.CodecAst;
+import org.stackanvil.packetforge.generator.schema.ComponentReferences;
 import org.stackanvil.packetforge.generator.schema.Schema.*;
 import org.stackanvil.packetforge.generator.schema.WireShape;
 import org.stackanvil.packetforge.generator.source.JavaAst;
+import org.stackanvil.packetforge.generator.source.JavaTypeNames;
 import org.stackanvil.packetforge.generator.source.SourceIndex.Unsupported;
 import org.stackanvil.packetforge.generator.source.TypeRef;
 
@@ -21,12 +21,13 @@ final class PayloadApi {
 
     private static final String COMMONS = "org.stackanvil.packetforge.commons.";
     private static final String PACKAGE = "org.stackanvil.packetforge.protocol.payload.";
-    private static final Pattern DISPATCH = Pattern.compile("dispatch:(dispatch_[0-9]+)");
-
     private final Map<String, Dispatch> tables = new LinkedHashMap<>();
     private final Map<String, PayloadType> types = new LinkedHashMap<>();
 
+    private final ComponentReferences components;
+
     PayloadApi(List<Dispatch> dispatches) {
+        components = new ComponentReferences(dispatches);
         var unique = new HashSet<String>();
         for (var table : dispatches) {
             tables.put(table.name(), table);
@@ -67,15 +68,11 @@ final class PayloadApi {
         return types.get(table).cases().get(key);
     }
 
-    List<Model> models(List<Model> models) {
-        return models.stream().map(this::model).toList();
-    }
-
-    List<Dispatch> dispatches() {
+    List<Dispatch> dispatches(JavaTypeNames names) {
         return tables.values().stream()
                 .map(table -> table.mapCases(
-                        this::wire,
-                        table.key(),
+                        w -> bind(w, false).rename(names),
+                        table.key().rename(names),
                         new Wire(
                                 type(table.name()),
                                 table.registry().equals("DATA_COMPONENT_TYPE")
@@ -84,34 +81,22 @@ final class PayloadApi {
                                                 "component",
                                                 JavaAst.staticCall("DataComponentTypes", "values"))
                                         : CodecAst.model(type(table.name())),
-                                table.implementation().shape()),
-                        table.fallback() == null ? null : wire(table.fallback())))
+                                table.implementation().kind()),
+                        table.fallback() == null
+                                ? null
+                                : payload(table.fallback()).rename(names)))
                 .toList();
     }
 
-    private Model model(Model model) {
-        var mapped = model.mapWires(this::wire);
-        var fields = mapped.fields();
-        Program program = model.program();
-        if (program != null && !fields.equals(model.fields())) {
-            var block = program.decode().clone();
-            for (var variable : block.findAll(VariableDeclarator.class)) {
-                for (int i = 0; i < fields.size(); i++) {
-                    var original = model.fields().get(i);
-                    if (variable.getNameAsString().equals("$packetforge_" + original.name())
-                            && variable.getTypeAsString().equals(original.read().type()))
-                        variable.setType(fields.get(i).read().type());
-                }
-            }
-            program = new Program(block, program.encode(), program.operations(), program.helpers());
-        }
-        return mapped.withJava(model.generatedName(), model.validations(), program);
+    Wire bind(Wire wire, boolean imperative) {
+        return components.bind(payload(wire), imperative);
     }
 
-    private Wire wire(Wire wire) {
-        var matcher = DISPATCH.matcher(wire.shape());
-        var dispatches = new ArrayList<String>();
-        while (matcher.find()) dispatches.add(matcher.group(1));
+    private Wire payload(Wire wire) {
+        var dispatches = wire.kind()
+                .references(WireShape.Kind.DISPATCH)
+                .map(WireShape.Reference::name)
+                .toList();
         if (dispatches.isEmpty()) return wire;
         var javaType = wire.javaType().ast();
         var candidates = javaType.findAll(ClassOrInterfaceType.class).stream()

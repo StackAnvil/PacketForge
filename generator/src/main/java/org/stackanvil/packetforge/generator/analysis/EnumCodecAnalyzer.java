@@ -17,6 +17,11 @@ import org.stackanvil.packetforge.generator.source.SourceIndex;
 /** Resolves enum IDs, ordinal codecs, constructor fields and matching switch mappings. */
 record EnumCodecAnalyzer(Analyzer analyzer) {
 
+    private static final AstPattern LOOKUP = AstPattern.statement("return $lookup.apply($id);");
+    private static final AstPattern MAP = AstPattern.expression("ByIdMap.$kind($$field,$$values,$$fallback)");
+    private static final AstPattern FIELD = AstPattern.expression("$value.$field");
+    private static final AstPattern GETTER = AstPattern.statement("return this.$field;");
+
     Wire idMapper(MethodCallExpr call, SourceIndex.Source source) {
         String idField = idField(call.getArgument(1), source);
         Expression lookup = call.getArgument(0);
@@ -24,32 +29,18 @@ record EnumCodecAnalyzer(Analyzer analyzer) {
                 && analyzer.index
                         .resolve(reference.getScope().toString(), source)
                         .equals(source.name())) {
-            var methods = source.declaration().getMethodsByName(reference.getIdentifier());
-            if (methods.size() == 1
-                    && methods.getFirst().getParameters().size() == 1
-                    && methods.getFirst().getBody().isPresent()) {
-                var body = methods.getFirst().getBody().get();
-                if (body.getStatements().size() == 1
-                        && body.getStatement(0) instanceof ReturnStmt returned
-                        && returned.getExpression().orElse(null) instanceof MethodCallExpr delegated
-                        && AstPattern.calls(delegated, "apply", 1)
-                        && delegated
-                                .getArgument(0)
-                                .toString()
-                                .equals(methods.getFirst().getParameter(0).getNameAsString()))
-                    lookup = delegated.getScope().orElseThrow();
-            }
+            var method = source.method(reference.getIdentifier(), 1);
+            lookup = new NameExpr(LOOKUP.requireMethod(method, "Enum lookup transforms its ID", "id")
+                    .name("lookup"));
         }
         if (!(lookup instanceof NameExpr byId)) throw new Unsupported("Enum ID lookup is not a local constant");
-        Expression initializer = source.initializer(byId.getNameAsString());
-        if (!(initializer instanceof MethodCallExpr continuous)
-                || !continuous.getScope().map(Object::toString).orElse("").equals("ByIdMap")
-                || !Set.of("continuous", "sparse").contains(continuous.getNameAsString())
-                || continuous.getArguments().size() != 3
-                || !idField(continuous.getArgument(0), source).equals(idField)
-                || !isEnumValues(continuous.getArgument(1), source))
+        var map = MAP.require(source.initializer(byId.getNameAsString()), AstPattern.bindings(), "Unknown enum ID map");
+        String kind = map.name("kind");
+        if (!Set.of("continuous", "sparse").contains(kind)
+                || !idField(map.expression("field"), source).equals(idField)
+                || !isEnumValues(map.expression("values"), source))
             throw new Unsupported("Enum ID lookup is not a matching continuous map");
-        return mappedEnum(source, idField, continuous.getNameAsString().equals("sparse"), continuous.getArgument(2));
+        return mappedEnum(source, idField, kind.equals("sparse"), map.expression("fallback"));
     }
 
     Wire factory(String method, MethodCallExpr call, SourceIndex.Source source) {
@@ -111,7 +102,7 @@ record EnumCodecAnalyzer(Analyzer analyzer) {
         if (readers.size() != 1 || readers.getFirst().getParameters().size() != 1)
             throw new Unsupported("Ambiguous enum ID reader");
         var reader = readers.getFirst();
-        SwitchExpr readSwitch = returnedSwitch(reader);
+        SwitchExpr readSwitch = AstPattern.returned(reader, SwitchExpr.class);
         if (!readSwitch.getSelector().toString().equals(reader.getParameter(0).getNameAsString()))
             throw new Unsupported("Enum reader switches on another value");
         Map<String, String> ids = new HashMap<>();
@@ -140,7 +131,7 @@ record EnumCodecAnalyzer(Analyzer analyzer) {
             if (!method.getParameters().isEmpty() || !method.getTypeAsString().equals("int")) continue;
             SwitchExpr writeSwitch;
             try {
-                writeSwitch = returnedSwitch(method);
+                writeSwitch = AstPattern.returned(method, SwitchExpr.class);
             } catch (Unsupported e) {
                 continue;
             }
@@ -236,43 +227,24 @@ record EnumCodecAnalyzer(Analyzer analyzer) {
         if (expression instanceof MethodReferenceExpr reference
                 && reference.getScope().toString().equals("Enum")
                 && reference.getIdentifier().equals("ordinal")) return "$ordinal";
-        Expression value;
-        String receiver;
-        if (expression instanceof LambdaExpr lambda
-                && lambda.getParameters().size() == 1
-                && lambda.getBody() instanceof ExpressionStmt body) {
-            value = body.getExpression();
-            receiver = lambda.getParameter(0).getNameAsString();
-        } else if (expression instanceof MethodReferenceExpr reference
+        String field;
+        if (expression instanceof MethodReferenceExpr reference
                 && analyzer.index
                         .resolve(reference.getScope().toString(), source)
-                        .equals(source.name())) {
-            var methods = source.declaration().getMethodsByName(reference.getIdentifier());
-            if (methods.size() != 1 || !methods.getFirst().getParameters().isEmpty())
-                throw new Unsupported("Ambiguous enum ID accessor");
-            var body = methods.getFirst().getBody().orElseThrow();
-            if (body.getStatements().size() != 1 || !(body.getStatement(0) instanceof ReturnStmt returned))
-                throw new Unsupported("Enum ID accessor is not a direct field");
-            value = returned.getExpression().orElseThrow();
-            receiver = "this";
-        } else throw new Unsupported("Unknown enum ID accessor");
-        if (!(value instanceof FieldAccessExpr field)
-                || !field.getScope().toString().equals(receiver))
-            throw new Unsupported("Enum ID accessor transforms its field");
-        var declaration =
-                source.declaration().getFieldByName(field.getNameAsString()).orElseThrow();
+                        .equals(source.name()))
+            field = GETTER.requireMethod(
+                            source.method(reference.getIdentifier(), 0), "Enum ID accessor transforms its field")
+                    .name("field");
+        else
+            field = FIELD.matchLambda(expression, "value")
+                    .orElseThrow(() -> new Unsupported("Unknown enum ID accessor"))
+                    .name("field");
+        var declaration = source.declaration()
+                .getFieldByName(field)
+                .orElseThrow(() -> new Unsupported("Missing enum ID field: " + field));
         if (!declaration.isFinal()
                 || !declaration.getVariable(0).getTypeAsString().equals("int"))
             throw new Unsupported("Enum ID is not a final integer");
-        return field.getNameAsString();
-    }
-
-    private static SwitchExpr returnedSwitch(MethodDeclaration method) {
-        var body = method.getBody().orElseThrow(() -> new Unsupported("Method has no body"));
-        if (body.getStatements().size() != 1
-                || !(body.getStatement(0) instanceof ReturnStmt returned)
-                || !(returned.getExpression().orElse(null) instanceof SwitchExpr expression))
-            throw new Unsupported("Method is not a direct switch expression");
-        return expression;
+        return field;
     }
 }

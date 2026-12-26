@@ -5,7 +5,6 @@ import static org.stackanvil.packetforge.generator.analysis.BufferOperations.sca
 import static org.stackanvil.packetforge.generator.schema.Wires.VECTOR;
 import static org.stackanvil.packetforge.generator.schema.Wires.container;
 import static org.stackanvil.packetforge.generator.schema.Wires.either;
-import static org.stackanvil.packetforge.generator.schema.Wires.string;
 
 import com.github.javaparser.ast.expr.*;
 import java.util.*;
@@ -30,7 +29,7 @@ final class CodecRules {
     private CodecRules() {}
 
     private static Map.Entry<String, Wire> constant(String field, String type, String codec, String shape) {
-        return Map.entry(field, new Wire(type, JavaAst.qualified(codec), shape));
+        return Map.entry(field, new Wire(type, JavaAst.expression(codec), shape));
     }
 
     private static final Map<String, Wire> BUFFER_FIELDS = Map.ofEntries(
@@ -41,17 +40,11 @@ final class CodecRules {
                     "org.stackanvil.packetforge.commons.NbtTag.Compound",
                     "NbtCodecs.COMPOUND",
                     "NBT_COMPOUND"),
-            Map.entry(
+            constant(
                     "TRUSTED_COMPOUND_TAG",
-                    new Wire(
-                            "org.stackanvil.packetforge.commons.NbtTag.Compound",
-                            JavaAst.staticCall(
-                                    "NbtCodecs",
-                                    "compound",
-                                    CodecAst.unbounded(),
-                                    JavaAst.integer(512),
-                                    JavaAst.bool(false)),
-                            "NBT_COMPOUND")),
+                    "org.stackanvil.packetforge.commons.NbtTag.Compound",
+                    "NbtCodecs.compound(Integer.MAX_VALUE,512,false)",
+                    "NBT_COMPOUND"),
             constant(
                     "OPTIONAL_COMPOUND_TAG",
                     "java.util.Optional<org.stackanvil.packetforge.commons.NbtTag.Compound>",
@@ -65,28 +58,16 @@ final class CodecRules {
                     "X509_XDH_PUBLIC_KEY"),
             constant("PUBLIC_KEY", "java.security.PublicKey", "CryptoCodecs.PUBLIC_KEY", "PUBLIC_KEY"),
             constant("X509_RSA_PUBLIC_KEY", "java.security.PublicKey", "CryptoCodecs.PUBLIC_KEY", "PUBLIC_KEY"),
-            Map.entry(
+            constant(
                     "GAME_PROFILE_PROPERTIES",
-                    new Wire(
-                            "java.util.List<org.stackanvil.packetforge.commons.ProfileProperty>",
-                            CodecAst.factory("list", CodecAst.model("ProfileProperty"), JavaAst.integer(16)),
-                            "list<PROFILE_PROPERTY>")),
-            Map.entry(
+                    "java.util.List<org.stackanvil.packetforge.commons.ProfileProperty>",
+                    "WireCodecs.list(ProfileProperty.CODEC,16)",
+                    "list<PROFILE_PROPERTY>"),
+            constant(
                     "RGB_COLOR",
-                    new Wire(
-                            "int",
-                            CodecAst.factory(
-                                    "of",
-                                    JavaAst.lambda(
-                                            "b",
-                                            JavaAst.binary(
-                                                    BinaryExpr.Operator.BINARY_OR,
-                                                    new IntegerLiteralExpr("0xff000000"),
-                                                    JavaAst.call(JavaAst.name("b"), "readUnsignedMedium"))),
-                                    JavaAst.lambda(
-                                            List.of("b", "v"),
-                                            JavaAst.call(JavaAst.name("b"), "writeMedium", JavaAst.name("v")))),
-                            "RGB_COLOR")),
+                    "int",
+                    "WireCodecs.of(b -> 0xff000000 | b.readUnsignedMedium(), (b,v) -> b.writeMedium(v))",
+                    "RGB_COLOR"),
             constant("ROTATION_BYTE", "float", "VectorCodecs.ROTATION_BYTE", "ROTATION_BYTE"),
             constant("VECTOR3F", "org.stackanvil.packetforge.commons.FloatVector3", "VectorCodecs.FLOAT", "VECTOR3F"),
             constant(
@@ -94,11 +75,7 @@ final class CodecRules {
                     "org.stackanvil.packetforge.commons.Quaternion",
                     "VectorCodecs.QUATERNION",
                     "QUATERNIONF"),
-            constant("BIT_SET", "java.util.BitSet", "WireCodecs.BIT_SET", "BIT_SET"),
-            Map.entry("STRING_UTF8", string("32767")),
-            Map.entry(
-                    "BYTE_ARRAY",
-                    new Wire("byte[]", CodecAst.factory("byteArray", CodecAst.unbounded()), "byteArray")));
+            constant("BIT_SET", "java.util.BitSet", "WireCodecs.BIT_SET", "BIT_SET"));
     private static final Map<String, Wire> DOMAIN_FIELDS = Map.ofEntries(
             Map.entry("net.minecraft.resources.Identifier.STREAM_CODEC", scalar("Identifier")),
             Map.entry("net.minecraft.core.UUIDUtil.STREAM_CODEC", scalar("UUID")),
@@ -138,12 +115,14 @@ final class CodecRules {
         return new Rule(AstPattern.expression(pattern), lower);
     }
 
+    private static Rule bounded(String name, BufferOperations.Bounded op) {
+        return rule("ByteBufCodecs." + name + "($$max)", m -> op.factory().apply(m.limit()));
+    }
+
     private static final String UNBOUNDED = "Integer.MAX_VALUE";
     private static final List<Rule> RULES = List.of(
-            rule("ByteBufCodecs.stringUtf8($$max)", m -> string(m.limit())),
-            rule(
-                    "ByteBufCodecs.byteArray($$max)",
-                    m -> new Wire("byte[]", CodecAst.factory("byteArray", CodecAst.number(m.limit())), "byteArray")),
+            bounded("stringUtf8", BufferOperations.Bounded.UTF),
+            bounded("byteArray", BufferOperations.Bounded.BYTES),
             rule("ByteBufCodecs.fixedSizeByteArray($$max)", m -> fixedBytes(m.limit())),
             rule("ByteBufCodecs.fixedBitSet($$max)", m -> fixedBits(m.limit())),
             rule(

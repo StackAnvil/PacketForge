@@ -14,10 +14,7 @@ public final class TextWire {
 
     public static Optional<Wire> nbt(
             Expression expression, SourceIndex.Source source, SourceIndex index, boolean trusted) {
-        if (expression instanceof com.github.javaparser.ast.expr.EnclosedExpr enclosed)
-            return nbt(enclosed.getInner(), source, index, trusted);
-        if (expression instanceof com.github.javaparser.ast.expr.CastExpr cast)
-            return nbt(cast.getExpression(), source, index, trusted);
+        expression = org.stackanvil.packetforge.generator.source.AstPattern.unwrapped(expression);
         String owner;
         if (expression instanceof NameExpr name && name.getNameAsString().equals("CODEC")) owner = source.name();
         else if (expression instanceof FieldAccessExpr field

@@ -20,7 +20,32 @@ class PayloadApiTest {
                 "fixture",
                 new Wire("org.stackanvil.packetforge.commons.Variant<Integer>", null, "dispatch:" + name),
                 "",
-                field);
+                field,
+                null);
+    }
+
+    @Test
+    void distinguishesModelsByTheirBoundPayloadTypes() {
+        var tables = List.of(
+                table("dispatch_1", "net.minecraft.fixture.First", "STREAM_CODEC", new DispatchCase("0", INT)),
+                table("dispatch_2", "net.minecraft.fixture.Second", "STREAM_CODEC", new DispatchCase("0", INT)));
+        var models = tables.stream()
+                .map(table -> {
+                    var wire = table.implementation();
+                    int id = tables.indexOf(table);
+                    return new Model(
+                            "fixture.Box#" + id,
+                            "fixture.Box_" + id,
+                            List.of(new Field("value", "T", wire, wire)),
+                            List.of(),
+                            false);
+                })
+                .toList();
+        var names = new ModelNames(new PayloadApi(tables), models);
+        assertEquals(
+                "fixture.BoxFirstPayload", names.names().get(models.getFirst().generatedName()));
+        assertEquals(
+                "fixture.BoxSecondPayload", names.names().get(models.getLast().generatedName()));
     }
 
     @Test
@@ -35,7 +60,11 @@ class PayloadApiTest {
                 "projection");
         var model =
                 new Model("Fixture", "Fixture", List.of(new Field("values", "source", wire, wire)), List.of(), false);
-        var field = api.models(List.of(model)).getFirst().fields().getFirst();
+        var field = new ModelNames(api, List.of(model))
+                .models(List.of(model))
+                .getFirst()
+                .fields()
+                .getFirst();
         assertEquals(
                 "java.util.Map<org.stackanvil.packetforge.protocol.payload.FirstPayload, java.util.List<org.stackanvil.packetforge.protocol.payload.SecondPayload>>",
                 field.read().type());
@@ -64,6 +93,6 @@ class PayloadApiTest {
         var broken = new Wire("int", JavaAst.qualified("fixture"), "dispatch:dispatch_1");
         var model = new Model(
                 "Fixture", "Fixture", List.of(new Field("value", "source", broken, broken)), List.of(), false);
-        assertThrows(Unsupported.class, () -> api.models(List.of(model)));
+        assertThrows(Unsupported.class, () -> new ModelNames(api, List.of(model)).models(List.of(model)));
     }
 }

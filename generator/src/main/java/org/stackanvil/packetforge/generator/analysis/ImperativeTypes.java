@@ -20,19 +20,15 @@ import com.github.javaparser.ast.expr.NameExpr;
 import com.github.javaparser.ast.expr.ObjectCreationExpr;
 import com.github.javaparser.ast.expr.ThisExpr;
 import com.github.javaparser.ast.expr.TypeExpr;
-import com.github.javaparser.ast.stmt.BlockStmt;
 import com.github.javaparser.ast.type.ClassOrInterfaceType;
 import com.github.javaparser.ast.type.Type;
 import java.util.HashSet;
-import java.util.List;
 import java.util.Set;
 import org.stackanvil.packetforge.generator.minecraft.TextWire;
-import org.stackanvil.packetforge.generator.schema.CodecAst;
 import org.stackanvil.packetforge.generator.schema.Schema.*;
 import org.stackanvil.packetforge.generator.schema.WireShape;
 import org.stackanvil.packetforge.generator.schema.Wires;
 import org.stackanvil.packetforge.generator.source.AstPattern;
-import org.stackanvil.packetforge.generator.source.JavaAst;
 import org.stackanvil.packetforge.generator.source.SourceIndex;
 import org.stackanvil.packetforge.generator.source.TypeRef;
 
@@ -66,11 +62,10 @@ final class ImperativeTypes {
                     context.originalTypes.put(variable.getNameAsString(), variable.getTypeAsString());
     }
 
-    void registerLocals(BlockStmt decode, BlockStmt encode) {
-        for (var variable : decode.findAll(VariableDeclarator.class))
-            context.localTypes.put(variable.getNameAsString(), variable.getTypeAsString());
-        for (var variable : encode.findAll(VariableDeclarator.class))
-            context.localTypes.put(variable.getNameAsString(), variable.getTypeAsString());
+    void registerLocals(com.github.javaparser.ast.Node... bodies) {
+        for (var body : bodies)
+            for (var variable : body.findAll(VariableDeclarator.class))
+                context.localTypes.put(variable.getNameAsString(), variable.getTypeAsString());
     }
 
     String expressionType(Expression expression) {
@@ -91,11 +86,8 @@ final class ImperativeTypes {
             }
             try {
                 var target = helperOwner(call.getScope().map(Object::toString).orElse(""), call.getNameAsString());
-                var methods = target.declaration().getMethodsByName(call.getNameAsString()).stream()
-                        .filter(m ->
-                                m.getParameters().size() == call.getArguments().size())
-                        .toList();
-                if (methods.size() == 1) return methods.getFirst().getTypeAsString();
+                return target.method(call.getNameAsString(), call.getArguments().size())
+                        .getTypeAsString();
             } catch (Unsupported ignored) {
             }
         }
@@ -158,19 +150,9 @@ final class ImperativeTypes {
 
     private Wire simpleValueType(String name) {
         return switch (name) {
-            case "CompoundTag" -> BufferOperations.NBT;
             case "Component" -> TextWire.component(false);
             case "Tag" -> CodecRules.bufferField("TAG");
-            case "byte[]" -> CodecRules.bufferField("BYTE_ARRAY");
-            case "String" -> new Wire("String", JavaAst.qualified("WireCodecs.STRING"), "UTF8");
             case "VecDelta" -> new MovementDeltaAnalyzer(analyzer).value();
-            case "BlockState" -> new Wire("int", JavaAst.qualified("WireCodecs.VAR_INT"), "REGISTRY_BLOCK_STATE");
-            case "Vec3" -> Wires.VECTOR;
-            case "Vec3i" ->
-                new Wire(
-                        "org.stackanvil.packetforge.commons.IntVector3",
-                        JavaAst.qualified("VectorCodecs.INT"),
-                        "VECTOR3I");
             default -> BufferOperations.forType(name);
         };
     }
@@ -194,11 +176,7 @@ final class ImperativeTypes {
     private Wire collectionType(String raw, String innerName) {
         Wire inner = valueType(innerName);
         String kind = raw.equals("Optional") ? "optional" : raw.contains("Set") ? "set" : "list";
-        String javaType = kind.equals("optional") ? "Optional" : kind.equals("set") ? "Set" : "List";
-        return new Wire(
-                "java.util." + javaType + "<" + inner.javaType().boxed() + ">",
-                inner.codec() == null ? null : CodecAst.container(kind, inner.codec(), "Integer.MAX_VALUE"),
-                new WireShape.Container(kind, List.of(inner.kind())));
+        return Wires.container(kind, inner, "Integer.MAX_VALUE");
     }
 
     private Wire pairType(Type firstType, Type secondType) {

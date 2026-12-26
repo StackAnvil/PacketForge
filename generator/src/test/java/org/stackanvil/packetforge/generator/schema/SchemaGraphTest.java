@@ -22,6 +22,21 @@ class SchemaGraphTest {
     private static final Wire INT = new Wire("int", JavaAst.qualified("WireCodecs.VAR_INT"), "VAR_INT");
 
     @Test
+    void nestedDispatchLinksDoNotDependOnAnEmittedCodecExpression() {
+        var value = new Wire("java.util.List<Object>", null, "list<dispatch:actions>");
+        var root = model("Root", field("entries", value));
+        var request = registration("Root", null);
+        var models = Map.of("Root", root);
+        assertEquals("Unresolved recursive codec table: actions", new SchemaGraph(models, List.of()).missing(request));
+        var actions = table("actions", INT, null);
+        assertEquals(
+                List.of(actions),
+                new SchemaGraph(models, List.of(actions))
+                        .select(List.of(request))
+                        .dispatches());
+    }
+
+    @Test
     void componentReferencesRequireTheCompleteRegistryAndItsPayloadDependencies() {
         var reference =
                 new Wire("int", JavaAst.qualified("WireCodecs.VAR_INT"), "REGISTRY:Registries.DATA_COMPONENT_TYPE");
@@ -39,7 +54,9 @@ class SchemaGraphTest {
                         "org.stackanvil.packetforge.commons.Variant<Integer>",
                         JavaAst.qualified("WireCodecs.UNIT"),
                         "dispatch:component"),
-                "DATA_COMPONENT_TYPE");
+                "DATA_COMPONENT_TYPE",
+                "STREAM_CODEC",
+                null);
         var graph = new SchemaGraph(Map.of("Root", root, "Leaf", leaf), List.of(components));
         var selection = graph.select(List.of(registration("Root", null)));
         assertEquals(List.of(leaf, root), selection.models());
@@ -78,7 +95,10 @@ class SchemaGraphTest {
                 List.of(),
                 true,
                 List.of(StaticJavaParser.parseStatement("if (value == null) throw new " + TYPES + "Guard();")),
-                program);
+                program,
+                "",
+                "STREAM_CODEC",
+                "");
         var graph = new SchemaGraph(
                 Map.of(
                         "Root",
@@ -113,7 +133,18 @@ class SchemaGraphTest {
                 List.of(allowed, fallback, root),
                 graph.select(List.of(registration("Root", rule))).models());
         var unsupported = new Registration(
-                "GAME", "CLIENTBOUND", 1, "missing", "Missing", "", "", 1, false, "unsupported", TYPES + "Missing");
+                "GAME",
+                "CLIENTBOUND",
+                1,
+                "missing",
+                "Missing",
+                "",
+                "",
+                1,
+                false,
+                "unsupported",
+                TYPES + "Missing",
+                null);
         assertEquals(List.of(), graph.select(List.of(unsupported)).models());
         assertEquals(
                 "Unresolved context codec model: Missing",

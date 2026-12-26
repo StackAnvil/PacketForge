@@ -52,20 +52,11 @@ record LoginQueryAnalyzer(Analyzer analyzer) {
     List<Field> lower(Expression codec, SourceIndex.Source source) {
         var methods = CodecMethods.member(codec, source, analyzer.index);
         boolean answer = !methods.constructor();
-        (answer ? ANSWER_WRITE : QUERY_WRITE)
-                .require(
-                        methods.write(),
-                        AstPattern.bindings().withName("output", methods.output()),
-                        answer ? "Unknown nullable query answer writer" : "Unknown query channel/payload writer");
-        var read = (answer ? ANSWER_READ : QUERY_READ)
-                .require(
-                        methods.read(),
-                        AstPattern.bindings().withName("input", methods.input()),
-                        answer ? "Unknown query answer reader header" : "Unknown query packet reader header");
-        if (answer
-                && !analyzer.index
-                        .resolve(read.type("Packet").asString(), source)
-                        .equals(source.name())) throw new Unsupported("Query answer reader constructs another packet");
+        var read = answer
+                ? methods.verify(ANSWER_READ, ANSWER_WRITE, "nullable query answer")
+                : methods.verify(QUERY_READ, QUERY_WRITE, "query packet");
+        if (answer && !read.resolvesTo("Packet", source.name(), analyzer.index, source))
+            throw new Unsupported("Query answer reader constructs another packet");
         if (!(read.expression("payload") instanceof MethodCallExpr payloadRead))
             throw new Unsupported("Query payload reader is not a call");
         var fallback = QueryPayloadFallback.parse(analyzer, payloadRead, answer, source);

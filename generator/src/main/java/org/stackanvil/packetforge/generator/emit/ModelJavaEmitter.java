@@ -13,7 +13,6 @@ import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.RecordDeclaration;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.stmt.BlockStmt;
-import com.github.javaparser.ast.type.VoidType;
 import java.io.IOException;
 import org.stackanvil.packetforge.generator.schema.CodecAst;
 import org.stackanvil.packetforge.generator.schema.Schema.Model;
@@ -67,16 +66,9 @@ final class ModelJavaEmitter {
                 Emitter.codecType(simple), "CODEC", codec(model, simple), PUBLIC, STATIC, FINAL);
         if (model.program() != null)
             for (MethodDeclaration helper : model.program().helpers()) declaration.addMember(helper.clone());
-        if (model.packet()) {
-            var body = JavaAst.block(JavaAst.expressionStatement(
-                    JavaAst.call(JavaAst.name("CODEC"), "encode", JavaAst.name("output"), JavaAst.thisValue())));
-            declaration
-                    .addMethod("serialize", PUBLIC)
-                    .setType(new VoidType())
-                    .addMarkerAnnotation("Override")
-                    .addParameter(JavaAst.type("ByteBuf"), "output")
-                    .setBody(body);
-        }
+        if (model.packet())
+            declaration.addMember(
+                    JavaAst.member("@Override public void serialize(ByteBuf output) { CODEC.encode(output, this); }"));
         return declaration;
     }
 

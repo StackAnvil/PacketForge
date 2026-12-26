@@ -14,13 +14,25 @@ import org.stackanvil.packetforge.generator.source.SourceIndex;
 
 /** Recovers the explicit serializer registration sequence and terminated data-value lists. */
 record EntityMetadataAnalyzer(Analyzer analyzer) {
+    private static final AstPattern REGISTER = AstPattern.statement("registerSerializer($field);");
+    private static final AstPattern FACTORY = AstPattern.expression("EntityDataSerializer.forValueType($$codec)");
+    private static final AstPattern IDENTITY = AstPattern.statement("return () -> $codec;");
     private static final AstPattern READ_ENTRIES = AstPattern.statement("""
-        while (($index = $buffer.readUnsignedByte()) != 255) {
-            $entries.add($$owner.read($buffer, $index));
-        }
-        """);
-    private static final AstPattern WRITE_ENTRY = AstPattern.statement("$item.write($buffer);");
-    private static final AstPattern END_ENTRIES = AstPattern.statement("$buffer.writeByte(255);");
+            {
+                $List $entries = new ArrayList<>();
+                int $index;
+                while (($index = $buffer.readUnsignedByte()) != 255) {
+                    $entries.add($$owner.read($buffer, $index));
+                }
+                return $entries;
+            }
+            """);
+    private static final AstPattern WRITE_ENTRIES = AstPattern.statement("""
+            {
+                for ($Item $item : $entries) $item.write($buffer);
+                $buffer.writeByte(255);
+            }
+            """);
     private static final AstPattern FIELD = AstPattern.expression("this.$field");
 
     Wire table() {
@@ -29,103 +41,42 @@ record EntityMetadataAnalyzer(Analyzer analyzer) {
         if (analyzer.dispatches.containsKey(name))
             return analyzer.dispatchReference(
                     name, analyzer.dispatches.get(name).key());
-        List<DispatchCase> cases = new ArrayList<>();
-        List<RegistryGap> gaps = new ArrayList<>();
-        var resolver = analyzer.evaluator;
-        for (var member : source.declaration().getMembers())
-            if (member instanceof InitializerDeclaration initializer && initializer.isStatic()) {
-                for (var statement : initializer.getBody().getStatements()) {
-                    if (!(statement instanceof ExpressionStmt expression)
-                            || !(expression.getExpression() instanceof MethodCallExpr call)
-                            || call.getScope().isPresent()
-                            || !call.getNameAsString().equals("registerSerializer")
-                            || call.getArguments().size() != 1
-                            || !(call.getArgument(0) instanceof NameExpr field))
-                        throw new Unsupported("Unknown entity serializer registration operation");
-                    String fieldName = field.getNameAsString();
-                    int id = cases.size() + gaps.size();
-                    var value = source.declaration()
-                            .getFieldByName(fieldName)
-                            .flatMap(f -> f.getVariable(0).getInitializer())
-                            .orElseThrow(() -> new Unsupported("Missing entity serializer declaration: " + fieldName));
-                    try {
-                        Wire codec;
-                        if (value instanceof MethodCallExpr factory
-                                && factory.getScope()
-                                        .map(Object::toString)
-                                        .orElse("")
-                                        .equals("EntityDataSerializer")
-                                && AstPattern.calls(factory, "forValueType", 1)) {
-                            var type = analyzer.index.source("EntityDataSerializer", source);
-                            var methods = type.declaration().getMethodsByName("forValueType");
-                            if (methods.size() != 1
-                                    || methods.getFirst().getParameters().size() != 1
-                                    || methods.getFirst().getBody().isEmpty())
-                                throw new Unsupported("Unknown value-type serializer factory");
-                            var body = methods.getFirst().getBody().get();
-                            if (body.getStatements().size() != 1
-                                    || !(body.getStatement(0) instanceof ReturnStmt returned)
-                                    || !(returned.getExpression().orElse(null) instanceof LambdaExpr lambda)
-                                    || !lambda.getParameters().isEmpty()
-                                    || !(lambda.getBody() instanceof ExpressionStmt payload)
-                                    || !payload.getExpression()
-                                            .toString()
-                                            .equals(methods.getFirst()
-                                                    .getParameter(0)
-                                                    .getNameAsString()))
-                                throw new Unsupported("Value-type serializer factory changes its payload codec");
-                            codec = analyzer.codec(factory.getArgument(0), source);
-                        } else
-                            codec = resolver.codec(
-                                    resolver.accessor(new ExpressionEvaluator.Value(value, source), "codec"));
-                        cases.add(new DispatchCase(Integer.toString(id), codec, fieldName));
-                    } catch (Unsupported missing) {
-                        gaps.add(new RegistryGap(id, fieldName, missing.getMessage()));
-                    }
-                }
+        var entries = new RegistrySchema.Cases();
+        for (var member : source.declaration().getMembers()) {
+            if (!(member instanceof InitializerDeclaration init) || !init.isStatic()) continue;
+            for (var registration : REGISTER.requireEach(
+                    init.getBody().getStatements(),
+                    AstPattern.bindings(),
+                    "Unknown entity serializer registration operation")) {
+                String field = registration.name("field");
+                var value = source.initializer(field);
+                entries.add(field, () -> serializer(value, source));
             }
-        if (cases.isEmpty() && gaps.isEmpty()) throw new Unsupported("No entity serializers were registered");
-        analyzer.requireComplete("ENTITY_DATA_SERIALIZERS", gaps);
+        }
+        var cases = entries.complete(analyzer, "ENTITY_DATA_SERIALIZERS");
         Wire key = new Wire("int", JavaAst.qualified("WireCodecs.VAR_INT"), "ENTITY_DATA_SERIALIZER_ID");
         return analyzer.dispatch(
                 name, key, cases, source.name(), "registerSerializer", "ENTITY_DATA_SERIALIZERS", "", null);
     }
 
-    Wire read(MethodCallExpr call, String input, SourceIndex.Source source) {
-        var methods = source.declaration().getMethodsByName(call.getNameAsString());
-        if (methods.size() != 1
-                || methods.getFirst().getParameters().size() != 1
-                || methods.getFirst().getBody().isEmpty()) throw new Unsupported("Not a terminated metadata reader");
-        var method = methods.getFirst();
-        String buffer = method.getParameter(0).getNameAsString();
-        var body = method.getBody().get();
-        if (body.getStatements().size() != 4
-                || !(body.getStatement(0) instanceof ExpressionStmt declaration)
-                || !(declaration.getExpression() instanceof VariableDeclarationExpr variables)
-                || variables.getVariables().size() != 1
-                || !(variables.getVariable(0).getInitializer().orElse(null) instanceof ObjectCreationExpr created)
-                || !created.getType().getNameAsString().equals("ArrayList")
-                || !created.getArguments().isEmpty()
-                || !(body.getStatement(1) instanceof ExpressionStmt indexDeclaration)
-                || !(indexDeclaration.getExpression() instanceof VariableDeclarationExpr indexVariables)
-                || indexVariables.getVariables().size() != 1
-                || indexVariables.getVariable(0).getInitializer().isPresent()
-                || !(body.getStatement(2) instanceof WhileStmt)
-                || !(body.getStatement(3) instanceof ReturnStmt returned)
-                || !returned.getExpression()
-                        .map(Object::toString)
-                        .orElse("")
-                        .equals(variables.getVariable(0).getNameAsString()))
-            throw new Unsupported("Metadata reader has extra control flow or transforms");
-        var names = AstPattern.bindings()
-                .withName("buffer", buffer)
-                .withName("index", indexVariables.getVariable(0).getNameAsString())
-                .withName("entries", variables.getVariable(0).getNameAsString());
-        var loop = READ_ENTRIES.require(body.getStatement(2), names, "Not a metadata sentinel loop");
+    private Wire serializer(Expression value, SourceIndex.Source source) {
+        var factory = FACTORY.match(value);
+        if (factory.isPresent()) {
+            var method = analyzer.index.source("EntityDataSerializer", source).method("forValueType", 1);
+            IDENTITY.requireMethod(method, "Value-type serializer factory changes its payload codec", "codec");
+            return analyzer.codec(factory.get().expression("codec"), source);
+        }
+        var evaluator = analyzer.evaluator;
+        return evaluator.codec(evaluator.accessor(new ExpressionEvaluator.Value(value, source), "codec"));
+    }
+
+    Wire read(MethodCallExpr call, SourceIndex.Source source) {
+        var method = source.method(call.getNameAsString(), 1);
+        var loop = READ_ENTRIES.requireMethod(method, "Not a metadata sentinel loop", "buffer");
         if (!analyzer.index
                         .resolve(loop.expression("owner").toString(), source)
                         .equals("net.minecraft.network.syncher.SynchedEntityData.DataValue")
-                || body.findAll(MethodCallExpr.class).size() != 3)
+                || method.getBody().orElseThrow().findAll(MethodCallExpr.class).size() != 3)
             throw new Unsupported("Metadata reader transforms its entries");
         Wire table = table();
         return new Wire(
@@ -144,20 +95,8 @@ record EntityMetadataAnalyzer(Analyzer analyzer) {
                 || methods.getFirst().getParameters().size() != 2
                 || methods.getFirst().getBody().isEmpty()) return false;
         var method = methods.getFirst();
-        String values = method.getParameter(0).getNameAsString(),
-                buffer = method.getParameter(1).getNameAsString();
-        var body = method.getBody().get();
-        if (body.getStatements().size() != 2
-                || !(body.getStatement(0) instanceof ForEachStmt loop)
-                || !AstPattern.named(loop.getIterable(), values)
-                || END_ENTRIES
-                        .match(body.getStatement(1), AstPattern.bindings().withName("buffer", buffer))
-                        .isEmpty()) return false;
-        String item = loop.getVariable().getVariable(0).getNameAsString();
-        return WRITE_ENTRY
-                .match(
-                        loop.getBody(),
-                        AstPattern.bindings().withName("item", item).withName("buffer", buffer))
+        return WRITE_ENTRIES
+                .match(method.getBody().orElseThrow(), AstPattern.parameters(method, "entries", "buffer"))
                 .isPresent();
     }
 }

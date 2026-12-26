@@ -36,7 +36,7 @@ public final class Wires {
             case "nullable" -> inner.javaType().boxed();
             default -> throw new Unsupported("Unknown container: " + kind);
         };
-        var codec = CodecAst.container(kind, inner.codec(), max);
+        var codec = inner.codec() == null ? null : CodecAst.container(kind, inner.codec(), max);
         return new Wire(type, codec, new WireShape.Container(kind, List.of(inner.kind())));
     }
 

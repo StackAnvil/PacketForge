@@ -21,23 +21,9 @@ final class FlowAnalyzer {
     }
 
     JavaFlowEmitter.Bodies lower(BlockStmt reader, BlockStmt writer) {
-        return lower(reader, writer, null, null);
-    }
-
-    JavaFlowEmitter.Bodies lower(
-            BlockStmt reader, BlockStmt writer, MinecraftJavaAdapter decode, MinecraftJavaAdapter encode) {
-        // A loop suffix or a fixed byte array is a single transfer with a checked inverse.
-        Optional<SequenceFlow.Summary> sequence = Optional.empty();
-        if (reader.findFirst(ArrayCreationExpr.class).isPresent()
-                || reader.findFirst(DoStmt.class).isPresent()
-                || reader.findFirst(ForStmt.class).isPresent()) {
-            if (decode != null) reader.getStatements().forEach(decode::prepare);
-            if (encode != null) writer.getStatements().forEach(encode::prepare);
-            sequence = SequenceFlow.match(reader, writer, fields);
-            decode = encode = null;
-        }
-        var input = new Body(false).analyze(reader, decode, sequence);
-        var output = new Body(true).analyze(writer, encode, sequence);
+        var summary = SequenceFlow.match(reader, writer, fields);
+        var input = new Body(false).analyze(reader, summary);
+        var output = new Body(true).analyze(writer, summary);
         return bindings.emit(new CodecFlow.Program<>(input, output));
     }
 
@@ -66,14 +52,12 @@ final class FlowAnalyzer {
             buffer = parent.buffer;
         }
 
-        List<Instruction<Statement>> analyze(
-                BlockStmt body, MinecraftJavaAdapter prepare, Optional<SequenceFlow.Summary> summary) {
+        List<Instruction<Statement>> analyze(BlockStmt body, Optional<SequenceFlow.Summary> summary) {
             var statements = body.getStatements();
             int prefixLength = summary.map(s -> writing ? s.writerPrefix() : s.readerPrefix())
                     .orElse(statements.size());
             var program = new ArrayList<Instruction<Statement>>();
             for (var statement : statements.subList(0, prefixLength)) {
-                if (prepare != null) prepare.prepare(statement);
                 if (!writing
                         && statement instanceof ReturnStmt result
                         && statement == body.getStatement(statements.size() - 1))
@@ -146,23 +130,23 @@ final class FlowAnalyzer {
         }
 
         void step(Statement statement) {
-            if (statement instanceof SwitchStmt selection) {
-                effects.add(dispatch(selection));
-                return;
+            switch (statement) {
+                case SwitchStmt selection -> effects.add(dispatch(selection));
+                case ForStmt loop -> effects.add(repeat(loop));
+                case IfStmt branch ->
+                    effects.add(new Branch(
+                            value(branch.getCondition()),
+                            new Body(this).steps(branch.getThenStmt()),
+                            branch.getElseStmt()
+                                    .map(s -> new Body(this).steps(s))
+                                    .orElse(List.of())));
+                case ExpressionStmt stmt -> evaluate(stmt.getExpression());
+                default -> throw unknown(statement);
             }
-            if (statement instanceof ForStmt loop) {
-                effects.add(repeat(loop));
-                return;
-            }
-            if (statement instanceof IfStmt branch) {
-                effects.add(new Branch(
-                        value(branch.getCondition()),
-                        new Body(this).steps(branch.getThenStmt()),
-                        branch.getElseStmt().map(s -> new Body(this).steps(s)).orElse(List.of())));
-                return;
-            }
-            if (!(statement instanceof ExpressionStmt stmt)) throw unknown(statement);
-            switch (stmt.getExpression()) {
+        }
+
+        void evaluate(Expression expression) {
+            switch (expression) {
                 case VariableDeclarationExpr declaration -> {
                     for (var variable : declaration.getVariables()) {
                         var target = local(variable.getNameAsString());
@@ -181,7 +165,7 @@ final class FlowAnalyzer {
                     }
                 }
                 case MethodCallExpr call -> procedure(call);
-                default -> throw unknown(statement);
+                default -> throw unknown(expression);
             }
         }
 

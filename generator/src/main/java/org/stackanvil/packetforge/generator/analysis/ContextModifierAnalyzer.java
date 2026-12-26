@@ -26,18 +26,21 @@ record ContextModifierAnalyzer(Analyzer analyzer) {
         """);
     private static final AstPattern FLAG = AstPattern.expression("$context.$flag()");
 
+    private static final AstPattern MODIFIER = AstPattern.expression("($original,$context) -> $$codec");
+
+    private static CodecMethods methods(AstPattern.Bindings bindings) {
+        return CodecMethods.of(bindings.expression("codec", ObjectCreationExpr.class)
+                .orElseThrow(() -> new Unsupported("Unknown codec modifier initializer")));
+    }
+
     ContextRule lower(Expression modifier, SourceIndex.Source source, Model root) {
         if (modifier instanceof NameExpr name) {
-            Expression initializer = source.initializer(name.getNameAsString());
-            if (!(initializer instanceof LambdaExpr lambda)
-                    || lambda.getParameters().size() != 2
-                    || !(lambda.getBody() instanceof ExpressionStmt expression)
-                    || !(expression.getExpression() instanceof ObjectCreationExpr created)
-                    || created.getAnonymousClassBody().isEmpty())
-                throw new Unsupported("Unknown codec modifier initializer");
-            String original = lambda.getParameter(0).getNameAsString(),
-                    context = lambda.getParameter(1).getNameAsString();
-            var methods = CodecMethods.of(created);
+            var binding = MODIFIER.require(
+                    source.initializer(name.getNameAsString()),
+                    AstPattern.bindings(),
+                    "Unknown codec modifier initializer");
+            String original = binding.name("original"), context = binding.name("context");
+            var methods = methods(binding);
             var gate = READ.require(
                     methods.read(), AstPattern.bindings().withName("context", context), "Unknown codec read gate");
             WRITE.require(
@@ -64,18 +67,12 @@ record ContextModifierAnalyzer(Analyzer analyzer) {
                 && expression.getExpression() instanceof ConditionalExpr selection) {
             var helper = source.method(call.getNameAsString(), 1);
             if (!helper.isStatic()) throw new Unsupported("Expected a static codec selection helper");
-            var returned = helper.getBody().orElseThrow();
-            if (returned.getStatements().size() != 1
-                    || !(returned.getStatement(0) instanceof ReturnStmt result)
-                    || !(result.getExpression().orElse(null) instanceof LambdaExpr factory)
-                    || factory.getParameters().size() != 2
-                    || !(factory.getBody() instanceof ExpressionStmt body)
-                    || !(body.getExpression() instanceof ObjectCreationExpr created)
-                    || created.getAnonymousClassBody().isEmpty())
-                throw new Unsupported("Codec selection helper has extra operations");
-            var methods = CodecMethods.of(created);
-            String getter = helper.getParameter(0).getNameAsString(),
-                    context = factory.getParameter(1).getNameAsString();
+            var binding = MODIFIER.require(
+                    AstPattern.returned(helper, LambdaExpr.class),
+                    AstPattern.bindings(),
+                    "Unknown codec selection helper");
+            var methods = methods(binding);
+            String getter = helper.getParameter(0).getNameAsString(), context = binding.name("context");
             var expected = AstPattern.bindings().withName("getter", getter).withName("context", context);
             for (var target : List.of(methods.decoder(methods.read()), methods.encoder(methods.write()))) {
                 SELECTOR.require(

@@ -9,6 +9,7 @@ import org.stackanvil.packetforge.generator.schema.Schema.*;
 import org.stackanvil.packetforge.generator.source.SourceIndex.Unsupported;
 
 class ModelNamesTest {
+    private final PayloadApi api = new PayloadApi(List.of());
     private static final String TYPES = "org.stackanvil.packetforge.protocol.type.fixture.";
 
     private static Model filtered(int hash, int limit) {
@@ -25,14 +26,14 @@ class ModelNamesTest {
     void distinguishesLimitsWithoutDependingOnInputOrderOrHashValues() {
         var a = filtered(1, 32);
         var b = filtered(2, 1024);
-        var names = new ModelNames(List.of(a, b));
+        var names = new ModelNames(api, List.of(a, b));
         assertEquals(TYPES + "FilterableString32", names.names().get(a.generatedName()));
         assertEquals(TYPES + "FilterableString1024", names.names().get(b.generatedName()));
-        assertEquals(names.names(), new ModelNames(List.of(b, a)).names());
+        assertEquals(names.names(), new ModelNames(api, List.of(b, a)).names());
         var differentHash = filtered(999, 32);
         assertEquals(
                 TYPES + "FilterableString32",
-                new ModelNames(List.of(differentHash, b)).names().get(differentHash.generatedName()));
+                new ModelNames(api, List.of(differentHash, b)).names().get(differentHash.generatedName()));
     }
 
     @Test
@@ -47,8 +48,9 @@ class ModelNamesTest {
                 List.of(),
                 null,
                 "",
-                "CONTEXT_FREE_STREAM_CODEC");
-        var names = new ModelNames(List.of(frame, packet));
+                "CONTEXT_FREE_STREAM_CODEC",
+                "");
+        var names = new ModelNames(api, List.of(frame, packet));
         assertEquals(TYPES + "Frame2", names.names().get(frame.generatedName()));
         assertEquals(TYPES + "ShowContextFreePacket", names.names().get(packet.generatedName()));
     }
@@ -57,7 +59,7 @@ class ModelNamesTest {
     void rejectsSourceNameCollisionsAndIndistinguishableSchemas() {
         var a = new Model("fixture.Outer.Inner", TYPES + "Outer_Inner", List.of(), List.of(), false);
         var b = new Model("fixture.OuterInner", TYPES + "OuterInner", List.of(), List.of(), false);
-        assertThrows(Unsupported.class, () -> new ModelNames(List.of(a, b)));
-        assertThrows(Unsupported.class, () -> new ModelNames(List.of(filtered(1, 32), filtered(2, 32))));
+        assertThrows(Unsupported.class, () -> new ModelNames(api, List.of(a, b)));
+        assertThrows(Unsupported.class, () -> new ModelNames(api, List.of(filtered(1, 32), filtered(2, 32))));
     }
 }

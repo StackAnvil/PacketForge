@@ -9,6 +9,19 @@ import org.stackanvil.packetforge.generator.schema.Schema;
 
 class JavaAstTest {
     @Test
+    void templateSlotsAreTypedAndIsolatedFromInsertedSyntax() {
+        assertEquals(
+                "call($field, x)",
+                JavaAst.expression("call($field, $0)", JavaAst.name("x")).toString());
+        var expression = JavaAst.expression("new $0($1, $1, \"$0\")", JavaAst.type("Box"), JavaAst.name("$0"))
+                .asObjectCreationExpr();
+        expression.getArgument(0).asNameExpr().setName("changed");
+        assertEquals("new Box(changed, $0, \"$0\")", expression.toString());
+        assertThrows(IllegalArgumentException.class, () -> JavaAst.expression("new $0()", JavaAst.name("x")));
+        assertThrows(IllegalArgumentException.class, () -> JavaAst.member("int n=$0;", JavaAst.type("int")));
+    }
+
+    @Test
     void reusedExpressionsHaveIndependentOwners() {
         var codec = JavaAst.qualified("Item.CODEC");
         var read = JavaAst.call(codec, "decode", JavaAst.name("input"));

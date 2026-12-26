@@ -5,11 +5,38 @@ import static org.stackanvil.packetforge.generator.source.SourceIndex.Unsupporte
 import com.github.javaparser.ast.body.*;
 import com.github.javaparser.ast.expr.*;
 import java.util.*;
+import java.util.function.Supplier;
+import org.stackanvil.packetforge.generator.schema.Schema.*;
 import org.stackanvil.packetforge.generator.source.SourceIndex;
 
 /** Recovers built-in registry IDs from static registration order. */
 final class RegistrySchema {
     record Entry(int id, String name, ExpressionEvaluator.Value value) {}
+
+    /** Assign IDs before resolving codecs, so a failed entry cannot shift the next discriminator. */
+    static final class Cases {
+        private final List<DispatchCase> values = new ArrayList<>();
+        private final List<RegistryGap> gaps = new ArrayList<>();
+
+        void add(String name, Supplier<Wire> codec) {
+            int id = values.size() + gaps.size();
+            add(id, Integer.toString(id), name, name, codec);
+        }
+
+        void add(int id, String key, String name, String diagnostic, Supplier<Wire> codec) {
+            try {
+                values.add(new DispatchCase(key, codec.get(), name));
+            } catch (Unsupported missing) {
+                gaps.add(new RegistryGap(id, diagnostic, missing.getMessage()));
+            }
+        }
+
+        List<DispatchCase> complete(Analyzer analyzer, String registry) {
+            analyzer.requireComplete(registry, gaps);
+            if (values.isEmpty()) throw new Unsupported("No registrations for " + registry);
+            return List.copyOf(values);
+        }
+    }
 
     private final Analyzer analyzer;
     private final ExpressionEvaluator resolver;

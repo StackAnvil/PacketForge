@@ -1,8 +1,5 @@
 package org.stackanvil.packetforge.generator.source;
 
-import com.github.javaparser.JavaParser;
-import com.github.javaparser.ParseResult;
-import com.github.javaparser.ParserConfiguration;
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.expr.Expression;
@@ -16,8 +13,6 @@ import org.stackanvil.packetforge.generator.source.SourceIndex.Unsupported;
 
 /** Renames Java symbols in parsed fragments, leaving string literals and source metadata intact. */
 public final class JavaTypeNames {
-    private final JavaParser parser =
-            new JavaParser(new ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.BLEEDING_EDGE));
     private final Map<String, String> names;
 
     public JavaTypeNames(Map<String, String> names) {
@@ -25,7 +20,7 @@ public final class JavaTypeNames {
     }
 
     public String type(String source) {
-        return rename(parsed(parser.parseType(source))).toString();
+        return rename(JavaAst.type(source)).toString();
     }
 
     public Expression expression(Expression source) {
@@ -53,7 +48,7 @@ public final class JavaTypeNames {
             int split = replacement.lastIndexOf('.');
             type.setName(replacement.substring(split + 1));
             if (split < 0) type.removeScope();
-            else type.setScope(parsed(parser.parseClassOrInterfaceType(replacement.substring(0, split))));
+            else type.setScope(JavaAst.classType(replacement.substring(0, split)));
         }
         for (var field : root.findAll(FieldAccessExpr.class)) {
             if (field.getParentNode().orElse(null) instanceof FieldAccessExpr parent && parent.getScope() == field)
@@ -92,10 +87,5 @@ public final class JavaTypeNames {
             return owner == null ? null : owner + "." + field.getNameAsString();
         }
         return null;
-    }
-
-    private static <T extends Node> T parsed(ParseResult<T> result) {
-        if (!result.isSuccessful()) throw new Unsupported("Cannot rename generated Java: " + result.getProblems());
-        return result.getResult().orElseThrow();
     }
 }

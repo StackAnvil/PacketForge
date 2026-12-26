@@ -5,9 +5,7 @@ import static org.stackanvil.packetforge.generator.source.JavaAst.*;
 
 import com.github.javaparser.ast.CompilationUnit;
 import com.github.javaparser.ast.Node;
-import com.github.javaparser.ast.NodeList;
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
-import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.RecordDeclaration;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
@@ -24,7 +22,6 @@ import java.nio.file.Path;
 import java.util.*;
 import org.stackanvil.packetforge.generator.Artifacts;
 import org.stackanvil.packetforge.generator.schema.CodecAst;
-import org.stackanvil.packetforge.generator.schema.ComponentReferences;
 import org.stackanvil.packetforge.generator.schema.Schema;
 import org.stackanvil.packetforge.generator.schema.SchemaGraph;
 
@@ -96,13 +93,9 @@ public final class Emitter {
             throws IOException {
         var selection = new SchemaGraph(allModels, dispatches).select(registrations);
         var payloadApi = new PayloadApi(selection.dispatches());
-        List<Schema.Model> models = payloadApi.models(selection.models());
-        var references = new ComponentReferences(payloadApi.dispatches());
-        models = references.models(models);
-        var modelNames = new ModelNames(models);
-        models = modelNames.models(models);
-        List<Schema.Dispatch> selectedDispatches =
-                modelNames.dispatches(references.dispatches(payloadApi.dispatches()));
+        var modelNames = new ModelNames(payloadApi, selection.models());
+        var models = modelNames.models(selection.models());
+        var selectedDispatches = modelNames.dispatches();
         registrations = modelNames.registrations(registrations);
         var publicModels = new TreeMap<>(allModels);
         for (var model : models) publicModels.put(model.originalName(), model);
@@ -165,20 +158,15 @@ public final class Emitter {
     }
 
     static Expression codec(String simple, BlockStmt decode, BlockStmt encode) {
-        var codec = object(classType("PacketCodec").setDiamondOperator()).setAnonymousClassBody(new NodeList<>());
-        codec.addAnonymousClassBody(new MethodDeclaration()
-                .setPublic(true)
-                .setName("decode")
-                .setType(type(simple))
-                .addParameter(type("ByteBuf"), "input")
-                .setBody(decode));
-        codec.addAnonymousClassBody(new MethodDeclaration()
-                .setPublic(true)
-                .setName("encode")
-                .setType("void")
-                .addParameter(type("ByteBuf"), "output")
-                .addParameter(type(simple), "value")
-                .setBody(encode));
+        var codec = expression("""
+            new PacketCodec<>() {
+                public $0 decode(ByteBuf input) {}
+                public void encode(ByteBuf output, $0 value) {}
+            }
+            """, type(simple)).asObjectCreationExpr();
+        var methods = codec.getAnonymousClassBody().orElseThrow();
+        methods.get(0).asMethodDeclaration().setBody(decode);
+        methods.get(1).asMethodDeclaration().setBody(encode);
         return codec;
     }
 
@@ -229,13 +217,11 @@ public final class Emitter {
             if (components) value = cast(codec, branch.value().codec());
             else {
                 String subtype = api.caseType(dispatch.name(), branch.key());
-                value = staticCallWithTypeArguments(
-                        "WireCodecs",
-                        "mapped",
-                        List.of(subtype, payload),
-                        field(qualified(subtype), "CODEC"),
-                        lambda("value", name("value")),
-                        lambda("value", cast(subtype, name("value"))));
+                value = expression(
+                        "WireCodecs.<$0,$1>mapped($2, value -> value, value -> ($0) value)",
+                        type(subtype),
+                        type(payload),
+                        field(qualified(subtype), "CODEC"));
             }
             entries.addArgument(staticCall("java.util.Map", "entry", id, value));
         }
@@ -268,13 +254,9 @@ public final class Emitter {
                 .sorted()
                 .toList();
         if (!flags.isEmpty()) contextTypes(declaration, flags);
-        var descriptor = new RecordDeclaration().setName("Descriptor").setPublic(true);
-        descriptor.addParameter(type("Key"), "key");
-        descriptor.addParameter(type("String"), "name");
-        descriptor.addParameter(type("String"), "originalClass");
-        descriptor.addParameter(type("boolean"), "supported");
-        descriptor.addParameter(type("String"), "reason");
-        declaration.addMember(descriptor);
+        declaration.addMember(
+                member(
+                        "public record Descriptor(Key key, String name, String originalClass, boolean supported, String reason) {}"));
         var descriptors = staticCall("List", "of");
         var entries = staticCall("List", "of");
         for (var registration : registrations) {
@@ -301,11 +283,8 @@ public final class Emitter {
         declaration.addFieldWithInitializer(
                 type("List<Descriptor>"), "DESCRIPTORS", descriptors, PUBLIC, STATIC, FINAL);
         if (!flags.isEmpty())
-            declaration
-                    .addMethod("registry", PUBLIC, STATIC)
-                    .setType(type("PacketRegistry"))
-                    .setBody(block(returnValue(
-                            new MethodCallExpr("registry").addArgument(qualified("Context.UNRESTRICTED")))));
+            declaration.addMember(
+                    member("public static PacketRegistry registry(){ return registry(Context.UNRESTRICTED); }"));
         var registry = declaration.addMethod("registry", PUBLIC, STATIC).setType(type("PacketRegistry"));
         var body = registry.createBody();
         if (!flags.isEmpty()) {

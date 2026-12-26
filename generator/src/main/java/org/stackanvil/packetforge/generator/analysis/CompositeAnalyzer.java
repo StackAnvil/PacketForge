@@ -1,7 +1,6 @@
 package org.stackanvil.packetforge.generator.analysis;
 
 import static org.stackanvil.packetforge.generator.analysis.Analyzer.declaredType;
-import static org.stackanvil.packetforge.generator.schema.Wires.modelWire;
 import static org.stackanvil.packetforge.generator.source.SourceIndex.Unsupported;
 
 import com.github.javaparser.ast.body.*;
@@ -36,16 +35,13 @@ final class CompositeAnalyzer {
             if (factories.size() != 1
                     || !factories.getFirst().isStatic()
                     || factories.getFirst().getBody().isEmpty()) throw new Unsupported("Unknown composite factory");
-            var body = factories.getFirst().getBody().get();
-            if (body.getStatements().size() != 1
-                    || !(body.getStatement(0) instanceof ReturnStmt returned)
-                    || !(returned.getExpression().orElse(null) instanceof ObjectCreationExpr created)
-                    || !created.getArguments().stream()
-                            .map(Object::toString)
-                            .toList()
-                            .equals(factories.getFirst().getParameters().stream()
-                                    .map(p -> p.getNameAsString())
-                                    .toList())) throw new Unsupported("Composite factory transforms its arguments");
+            var created = AstPattern.returned(factories.getFirst(), ObjectCreationExpr.class);
+            if (!created.getArguments().stream()
+                    .map(Object::toString)
+                    .toList()
+                    .equals(factories.getFirst().getParameters().stream()
+                            .map(p -> p.getNameAsString())
+                            .toList())) throw new Unsupported("Composite factory transforms its arguments");
         }
         List<Field> fields = new ArrayList<>();
         for (int i = 0; i < args.size() - 1; i += 2) {
@@ -123,19 +119,7 @@ final class CompositeAnalyzer {
             }
         } catch (Unsupported external) {
         }
-        Model projection = new Model(
-                modelKey,
-                generated,
-                List.copyOf(fields),
-                List.of(),
-                false,
-                analyzer.constructors.recordGuards(owner, fields),
-                null,
-                factory.toString());
-        Model existing = analyzer.models.get(modelKey);
-        if (existing != null && !existing.fields().equals(projection.fields()))
-            throw new Unsupported("Conflicting wire projections for " + owner);
-        analyzer.models.putIfAbsent(modelKey, projection);
-        return modelWire(analyzer.models.get(modelKey));
+        var layout = ModelLayout.validated(fields, analyzer.constructors.recordGuards(owner, fields));
+        return analyzer.projection(modelKey, generated, layout, factory.toString(), "STREAM_CODEC");
     }
 }

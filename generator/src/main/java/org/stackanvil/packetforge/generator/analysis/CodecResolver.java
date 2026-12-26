@@ -30,11 +30,7 @@ final class CodecResolver {
     }
     /** The bounds codec uses two independent flag bits. Both operations must use the factory's element codec. */
     private static void verifyBounds(MethodDeclaration factory) {
-        var body = factory.getBody().orElseThrow();
-        if (body.getStatements().size() != 1
-                || !(body.getStatement(0) instanceof ReturnStmt returned)
-                || !(returned.getExpression().orElse(null) instanceof ObjectCreationExpr anonymous))
-            throw new Unsupported("Expected a bounds codec factory");
+        var anonymous = AstPattern.returned(factory, ObjectCreationExpr.class);
         var methods = CodecMethods.of(anonymous);
         var bindings = AstPattern.bindings()
                 .withName("element", factory.getParameter(0).getNameAsString())
@@ -285,20 +281,8 @@ final class CodecResolver {
                 String targetKey = analyzer.codecVariants.getOrDefault(targetName, targetName);
                 String targetGenerated = MinecraftNames.generated(index.source(targetName))
                         + (targetKey.equals(targetName) ? "" : "_" + targetKey.substring(targetName.length() + 1));
-                Model projected = new Model(
-                        targetKey,
-                        targetGenerated,
-                        List.of(new Field(field, declaredType(field, target), inner, inner)),
-                        List.of(),
-                        false,
-                        List.of(),
-                        null,
-                        factory.toString());
-                Model existing = analyzer.models.get(targetKey);
-                if (existing != null && !existing.fields().equals(projected.fields()))
-                    throw new Unsupported("Conflicting mapped wire projections for " + targetName);
-                analyzer.models.putIfAbsent(targetKey, projected);
-                return modelWire(analyzer.models.get(targetKey));
+                var layout = ModelLayout.fields(List.of(new Field(field, declaredType(field, target), inner, inner)));
+                return analyzer.projection(targetKey, targetGenerated, layout, factory.toString(), "STREAM_CODEC");
             } catch (Unsupported domainProjection) {
             }
         // StreamCodec.map changes the domain representation, not the bytes of its base

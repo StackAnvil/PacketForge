@@ -16,6 +16,13 @@ import org.stackanvil.packetforge.generator.source.SourceIndex.Unsupported;
  */
 record CodecMethods(BlockStmt read, BlockStmt write, String input, String output, String value, boolean constructor) {
 
+    /** Reuse reader captures in the writer, including enum types and factory names. */
+    AstPattern.Bindings verify(AstPattern reader, AstPattern writer, String layout) {
+        var captures =
+                reader.require(read, AstPattern.bindings().withName("input", input), "Unknown " + layout + " reader");
+        return writer.require(write, captures.withName("output", output), "Mismatched " + layout + " writer");
+    }
+
     /** Resolve a packet's own instance writer and its constructor or static reader. */
     static CodecMethods member(Expression codec, SourceIndex.Source source, SourceIndex index) {
         if (!(codec instanceof MethodCallExpr call)

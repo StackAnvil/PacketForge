@@ -2,10 +2,7 @@ package org.stackanvil.packetforge.generator.analysis;
 
 import static org.stackanvil.packetforge.generator.source.SourceIndex.Unsupported;
 
-import com.github.javaparser.ast.body.CompactConstructorDeclaration;
-import com.github.javaparser.ast.body.ConstructorDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
-import com.github.javaparser.ast.body.RecordDeclaration;
 import com.github.javaparser.ast.expr.*;
 import java.util.List;
 import org.stackanvil.packetforge.generator.schema.CodecAst;
@@ -106,17 +103,11 @@ record CommandPacketAnalyzer(Analyzer analyzer) {
         var pair = ENTRY_CODEC.require(initializer, AstPattern.bindings(), "Unknown command entry codec");
         requireOwner(pair, "Packet", source, source.name());
         var reader = source.method(pair.name("reader"), 1);
-        var header = NODE_READER.require(
-                reader.getBody().orElseThrow(),
-                AstPattern.parameters(reader, "input"),
-                "Unknown command node header or flag layout");
+        var header = NODE_READER.requireMethod(reader, "Unknown command node header or flag layout", "input");
         var entry = capturedSource(header, "Entry", source);
         requireWireRecord(entry, List.of("stub", "flags", "redirect", "children"));
         var writer = entry.method("write", 1);
-        NODE_WRITER.require(
-                writer.getBody().orElseThrow(),
-                AstPattern.parameters(writer, "output"),
-                "Command node writer differs from its reader");
+        NODE_WRITER.requireMethod(writer, "Command node writer differs from its reader", "output");
 
         verifyValidation(source, entry);
         return new Layout(entry, inspectStubs(source.method(header.name("readStub"), 2), source));
@@ -236,34 +227,20 @@ record CommandPacketAnalyzer(Analyzer analyzer) {
                 "Unknown command graph validation passes");
         requireOwner(validators, "Entry", source, entry.name());
         var build = entry.method(validators.name("build"), 1);
-        REDIRECT_DEPENDENCIES.require(
-                build.getBody().orElseThrow(),
-                AstPattern.parameters(build, "pending"),
-                "Unknown command redirect dependencies");
+        REDIRECT_DEPENDENCIES.requireMethod(build, "Unknown command redirect dependencies", "pending");
         var resolve = entry.method(validators.name("resolve"), 1);
-        CHILD_DEPENDENCIES.require(
-                resolve.getBody().orElseThrow(),
-                AstPattern.parameters(resolve, "pending"),
-                "Unknown command child dependencies");
+        CHILD_DEPENDENCIES.requireMethod(resolve, "Unknown command child dependencies", "pending");
         var graph = source.method(validation, 2);
-        GRAPH_ELIMINATION.require(
-                graph.getBody().orElseThrow(),
-                AstPattern.parameters(graph, "entries", "predicate"),
-                "Unknown command graph elimination algorithm");
+        GRAPH_ELIMINATION.requireMethod(graph, "Unknown command graph elimination algorithm", "entries", "predicate");
     }
 
     private void requireWireRecord(SourceIndex.Source source, List<String> fields) {
-        if (!(source.declaration() instanceof RecordDeclaration record)
-                || !record.getParameters().stream()
-                        .map(parameter -> parameter.getNameAsString())
-                        .toList()
-                        .equals(fields)
-                || record.getMembers().stream()
-                        .anyMatch(member -> member instanceof CompactConstructorDeclaration
-                                || member instanceof ConstructorDeclaration constructor
-                                        && constructor.getParameters().size() == fields.size())) {
-            throw new Unsupported("Command wire record has a different layout or constructor: " + source.name());
-        }
+        String reason = "Command wire record has a different layout or constructor";
+        var record = source.wireRecord(reason);
+        if (!record.getParameters().stream()
+                .map(p -> p.getNameAsString())
+                .toList()
+                .equals(fields)) throw new Unsupported(reason + ": " + source.name());
     }
 
     private SourceIndex.Source capturedSource(Bindings bindings, String role, SourceIndex.Source owner) {

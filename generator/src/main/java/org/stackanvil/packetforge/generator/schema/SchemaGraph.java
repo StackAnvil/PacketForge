@@ -115,11 +115,11 @@ public final class SchemaGraph {
                     add(references, field.write());
                 }
                 if (model.program() != null) {
-                    references.addAll(javaReferences.statements(model.program().decode()));
-                    references.addAll(javaReferences.statements(model.program().encode()));
-                    for (var helper : model.program().helpers()) references.addAll(javaReferences.member(helper));
+                    references.addAll(javaReferences.collect(model.program().decode()));
+                    references.addAll(javaReferences.collect(model.program().encode()));
+                    for (var helper : model.program().helpers()) references.addAll(javaReferences.collect(helper));
                 }
-                for (var validation : model.validations()) references.addAll(javaReferences.statements(validation));
+                for (var validation : model.validations()) references.addAll(javaReferences.collect(validation));
             }
             case SchemaReference.Dispatch referenceTable -> {
                 Dispatch table = tablesByName.get(referenceTable.name());
@@ -148,7 +148,10 @@ public final class SchemaGraph {
                     .orElseThrow(() -> new Unsupported("Unresolved data-component registry types"));
             references.add(new SchemaReference.Dispatch(component.name()));
         }
+        wire.kind()
+                .references(WireShape.Kind.DISPATCH)
+                .forEach(ref -> references.add(new SchemaReference.Dispatch(ref.name())));
         references.addAll(javaReferences.type(wire.type()));
-        references.addAll(javaReferences.expression(wire.codec()));
+        references.addAll(javaReferences.collect(wire.codec()));
     }
 }

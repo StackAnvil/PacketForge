@@ -88,6 +88,23 @@ public final class AstPattern {
         return names;
     }
 
+    /** Parameter names vary between decompilers. Bind roles by position before checking the whole body. */
+    public Bindings requireMethod(MethodDeclaration method, String reason, String... roles) {
+        return require(method.getBody().orElseThrow(() -> new Unsupported(reason)), parameters(method, roles), reason);
+    }
+
+    /** A getter or forwarding factory cannot perform any other work. */
+    public static <T extends Expression> T returned(MethodDeclaration method, Class<T> type) {
+        var body =
+                method.getBody().orElseThrow(() -> new Unsupported("Missing method body: " + method.getNameAsString()));
+        if (body.getStatements().size() == 1
+                && body.getStatement(0) instanceof ReturnStmt result
+                && type.isInstance(result.getExpression().orElse(null)))
+            return type.cast(result.getExpression().get());
+        throw new Unsupported(
+                "Expected a single return of " + type.getSimpleName() + " in " + method.getNameAsString());
+    }
+
     public static boolean calls(MethodCallExpr call, String method, int arity) {
         return call.getNameAsString().equals(method) && call.getArguments().size() == arity;
     }

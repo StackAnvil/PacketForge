@@ -75,6 +75,25 @@ public final class Analyzer {
     final ExpressionEvaluator evaluator;
     final CompositeAnalyzer composites;
 
+    /** Synthetic layouts can be reached through multiple codec aliases. Keep a single source identity. */
+    Wire projection(String key, String generated, ModelLayout layout, String factory, String codecField) {
+        var model = new Model(
+                key,
+                generated,
+                layout.fields(),
+                List.of(),
+                false,
+                layout.validations(),
+                layout.program(),
+                factory,
+                codecField,
+                layout.decodeFailure());
+        var previous = models.putIfAbsent(key, model);
+        if (previous != null && !previous.fields().equals(model.fields()))
+            throw new Unsupported("Conflicting wire projections for " + key);
+        return org.stackanvil.packetforge.generator.schema.Wires.modelWire(previous == null ? model : previous);
+    }
+
     /** Every discriminator table uses the same lazy reference, including recursive tables. */
     Wire dispatch(
             String name,

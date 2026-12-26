@@ -39,36 +39,21 @@ record SentinelOptionalAnalyzer(Analyzer analyzer) {
                 || !(codec.getArgument(0) instanceof MethodReferenceExpr writerRef)
                 || !(codec.getArgument(1) instanceof MethodReferenceExpr readerRef))
             throw new Unsupported("Not an optional-record codec");
-        var readers = source.declaration().getMethodsByName(readerRef.getIdentifier());
-        var writers = source.declaration().getMethodsByName(writerRef.getIdentifier());
-        if (readers.size() != 1 || writers.size() != 1) throw new Unsupported("Ambiguous optional-record methods");
-        var reader = readers.getFirst();
-        var writer = writers.getFirst();
-        if (!reader.getType().isClassOrInterfaceType()
-                || !reader.getType().asClassOrInterfaceType().getNameWithScope().equals("Optional")
-                || reader.getType().asClassOrInterfaceType().getTypeArguments().isEmpty()
-                || reader.getParameters().size() != 1
-                || writer.getParameters().size() != 2
-                || reader.getBody().isEmpty()
-                || writer.getBody().isEmpty()) throw new Unsupported("Not an optional-record reader and writer");
+        var reader = source.method(readerRef.getIdentifier(), 1);
+        var writer = source.method(writerRef.getIdentifier(), 2);
+        if (!(reader.getType() instanceof com.github.javaparser.ast.type.ClassOrInterfaceType type)
+                || !type.getNameWithScope().equals("Optional")
+                || type.getTypeArguments().isEmpty()) throw new Unsupported("Not an optional-record reader and writer");
         String input = reader.getParameter(0).getNameAsString(),
                 output = writer.getParameter(0).getNameAsString(),
                 optional = writer.getParameter(1).getNameAsString();
-        var read = readPayload(reader, record, input, source);
+        var read = readPayload(reader, record, source);
         var write = writePayload(writer, optional, output, read.decoded().size());
         var fields = fields(read, write, record, input, source);
         String key = source.name() + "#sentinel";
         String generated = MinecraftNames.generated(source) + "_Payload";
-        Model model = new Model(
-                key,
-                generated,
-                List.copyOf(fields),
-                List.of(),
-                false,
-                List.of(),
-                null,
-                "optional unsigned-byte sentinel");
-        analyzer.models.put(key, model);
+        analyzer.projection(
+                key, generated, ModelLayout.fields(fields), "optional unsigned-byte sentinel", "STREAM_CODEC");
         return new Wire(
                 "java.util.Optional<" + generated + ">",
                 CodecAst.factory(
@@ -79,11 +64,9 @@ record SentinelOptionalAnalyzer(Analyzer analyzer) {
                 "optional<model:" + key + ">");
     }
 
-    private ReaderShape readPayload(
-            MethodDeclaration reader, RecordDeclaration record, String input, SourceIndex.Source source) {
+    private ReaderShape readPayload(MethodDeclaration reader, RecordDeclaration record, SourceIndex.Source source) {
         var body = reader.getBody().get();
-        var match =
-                READ.require(body, AstPattern.bindings().withName("input", input), "Unknown optional-record reader");
+        var match = READ.requireMethod(reader, "Unknown optional-record reader", "input");
         var present = match.block("payload");
         if (present.isEmpty()) throw new Unsupported("Missing optional payload");
         var created = RESULT.require(present.getStatements().getLast().orElseThrow(), match, "Missing optional result")
