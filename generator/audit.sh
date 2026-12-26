@@ -8,9 +8,9 @@ if [[ $# -gt 0 ]]; then
     git diff --stat "$base" -- generator/src/main
 fi
 
-shopt -s nullglob
-for sources in build/minecraft/*/sources; do
-    version=$(basename "$(dirname "$sources")")
+version=$(sed -n 's/^minecraftVersion=//p' gradle.properties)
+sources="build/minecraft/$version/sources"
+if [[ -d "$sources" ]]; then
     echo "Rule counts for $version"
     ./gradlew -q :generator:run --args="--version $version --sources $sources --rule-counts --output build/audit/$version"
-done
+fi

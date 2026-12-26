@@ -183,7 +183,7 @@ final class ProtocolRegistrations {
     private String packetName(Expression key, SourceIndex.Source context) {
         if (!(key instanceof FieldAccessExpr access))
             throw new Unsupported("Expected packet type field in " + context.name() + ", found " + shortText(key));
-        var source = index.source(index.resolve(access.getScope().toString(), context));
+        var source = index.source(access.getScope().toString(), context);
         Expression initializer = source.initializer(access.getNameAsString());
         if (!(initializer instanceof MethodCallExpr call)
                 || call.getArguments().size() != 1

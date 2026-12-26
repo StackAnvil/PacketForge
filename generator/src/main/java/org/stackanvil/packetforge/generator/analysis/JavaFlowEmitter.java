@@ -32,6 +32,7 @@ final class JavaFlowEmitter {
     record Bodies(BlockStmt reader, BlockStmt writer, List<MethodDeclaration> helpers) {}
 
     final Set<String> operations = new TreeSet<>();
+    final Map<String, MethodDeclaration> helpers = new LinkedHashMap<>();
     final Map<String, List<String>> components = new HashMap<>();
     /** One transfer supplies both the verifier's port and the runtime call.
      * JavaParser preserves node data on clones, independent of receiver spelling. */
@@ -52,7 +53,7 @@ final class JavaFlowEmitter {
     }
 
     private Transfer transfer(String shape, boolean writing, boolean movement) {
-        var port = new CodecFlow.Port(ImperativeContext.physical(shape));
+        var port = new CodecFlow.Port(BufferOperations.physical(shape));
         operations.add(port.shape());
         return new Transfer(port, writing, movement);
     }
@@ -69,12 +70,18 @@ final class JavaFlowEmitter {
         return transfer("MOVEMENT_DELTA", writing, true).emit(JavaAst.name("MovementCodecs"), buffer, argument);
     }
 
-    Bodies emit(CodecFlow flow, BlockStmt reader, BlockStmt writer, Collection<MethodDeclaration> helpers) {
+    private BlockStmt block(List<CodecFlow.Instruction<Statement>> instructions) {
+        var block = new BlockStmt();
+        for (var instruction : instructions) instruction.output().forEach(block::addStatement);
+        return block;
+    }
+
+    Bodies emit(CodecFlow.Program<Statement> program) {
         try {
-            SymbolicExecution.verify(flow);
+            SymbolicExecution.verify(program.effects());
         } catch (SymbolicExecution.Mismatch failure) {
             throw new SourceIndex.InvalidLayout(failure);
         }
-        return new Bodies(reader, writer, List.copyOf(helpers));
+        return new Bodies(block(program.reader()), block(program.writer()), List.copyOf(helpers.values()));
     }
 }

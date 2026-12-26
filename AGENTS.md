@@ -28,6 +28,9 @@ The protocol tests download and decompile Minecraft on their first run.
 Keep Minecraft jars and decompiled sources under the ignored build cache.
 Never commit them. Generated sources also stay in build directories.
 
+When adding a generator abstraction, migrate its callers and remove the code it replaces in the same change.
+Use `./generator/audit.sh HEAD` to check the size of the change and the rules it affects.
+
 The generator must analyze source without loading Minecraft classes.
 Only compatibility tests can load vanilla in their isolated class loader.
 Treat unknown registration operations as fatal because they can shift packet IDs.

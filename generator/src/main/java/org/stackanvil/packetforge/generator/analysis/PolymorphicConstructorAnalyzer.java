@@ -9,8 +9,8 @@ import com.github.javaparser.ast.stmt.*;
 import java.util.*;
 import org.stackanvil.packetforge.generator.minecraft.MinecraftNames;
 import org.stackanvil.packetforge.generator.schema.Schema.*;
+import org.stackanvil.packetforge.generator.schema.Wires;
 import org.stackanvil.packetforge.generator.source.AstPattern;
-import org.stackanvil.packetforge.generator.source.JavaAst;
 import org.stackanvil.packetforge.generator.source.SourceIndex;
 
 /** Separates a shared header from enum-selected subclass constructor payloads. */
@@ -31,7 +31,6 @@ record PolymorphicConstructorAnalyzer(Analyzer analyzer) {
         int discriminator = entry.decoded().size() - 2;
         var structure = structure(entry, discriminator, source);
         String enumName = structure.enumerator().name();
-        var enumSource = structure.enumerator().source();
         var enumeration = structure.enumerator().declaration();
         var header = CodecHeader.verify(
                 analyzer,
@@ -59,39 +58,26 @@ record PolymorphicConstructorAnalyzer(Analyzer analyzer) {
     }
 
     private Entry entry(Expression codec, SourceIndex.Source source) {
-        if (!(codec instanceof MethodCallExpr call)
-                || !call.getNameAsString().equals("ofMember")
-                || call.getArguments().size() != 2
-                || !(call.getArgument(0) instanceof MethodReferenceExpr writer)
-                || !(call.getArgument(1) instanceof MethodReferenceExpr reader)
-                || !analyzer.index.resolve(writer.getScope().toString(), source).equals(source.name())
-                || !analyzer.index.resolve(reader.getScope().toString(), source).equals(source.name()))
+        if (!(codec instanceof MethodCallExpr call) || !call.getNameAsString().equals("ofMember"))
             throw new Unsupported("Not a polymorphic constructor codec");
-        var read = method(source, reader.getIdentifier());
-        var write = method(source, writer.getIdentifier());
-        if (!read.isStatic()
-                || write.isStatic()
-                || read.getBody().isEmpty()
-                || write.getBody().isEmpty()) throw new Unsupported("Unknown polymorphic entry points");
-        var decoded = read.getBody().get().getStatements();
-        var encoded = write.getBody().get().getStatements();
+        var pair = CodecMethods.member(call, source, analyzer.index);
+        if (pair.constructor()) throw new Unsupported("Expected a static polymorphic reader");
+        var decoded = pair.read().getStatements();
+        var encoded = pair.write().getStatements();
         if (decoded.size() < 3 || decoded.size() != encoded.size())
             throw new Unsupported("Polymorphic header operation counts differ");
         return new Entry(
                 decoded,
                 encoded,
-                alias(decoded.get(0), read.getParameter(0).getNameAsString()),
-                alias(encoded.get(0), write.getParameter(0).getNameAsString()),
-                write.getParameter(0).getNameAsString());
+                alias(decoded.get(0), pair.input()),
+                alias(encoded.get(0), pair.output()),
+                pair.output());
     }
 
     private Structure structure(Entry entry, int discriminator, SourceIndex.Source source) {
         var decoded = entry.decoded();
         var encoded = entry.encoded();
-        var type = CodecHeader.declarator(decoded.get(discriminator), "Expected a polymorphic discriminator local");
-        if (!(type.getInitializer().orElse(null) instanceof MethodCallExpr keyRead))
-            throw new Unsupported("Polymorphic discriminator is not read from an enum");
-        var enumerator = EnumDiscriminator.read(analyzer, keyRead, entry.input(), source);
+        var tag = EnumDiscriminator.tag(analyzer, decoded.get(discriminator), entry.input(), source);
         if (!(decoded.get(decoded.size() - 1) instanceof ReturnStmt returned))
             throw new Unsupported("Missing polymorphic constructor result");
         Expression result = returned.getExpression().orElseThrow(() -> new Unsupported("Empty polymorphic result"));
@@ -101,29 +87,24 @@ record PolymorphicConstructorAnalyzer(Analyzer analyzer) {
         if (!(result instanceof MethodCallExpr factory)
                 || !factory.getNameAsString().equals("apply")
                 || !(factory.getScope().orElse(null) instanceof FieldAccessExpr constructorField)
-                || !constructorField.getScope().toString().equals(type.getNameAsString()))
+                || !constructorField.getScope().toString().equals(tag.variable()))
             throw new Unsupported("Unknown polymorphic enum constructor invocation");
-        var keyWrite = invocation(encoded.get(discriminator));
-        if (!keyWrite.getScope().map(Object::toString).orElse("").equals(entry.output())
-                || !keyWrite.getNameAsString().equals("writeEnum")
-                || keyWrite.getArguments().size() != 1
-                || !(keyWrite.getArgument(0) instanceof FieldAccessExpr typeField)
-                || !(typeField.getScope() instanceof ThisExpr))
-            throw new Unsupported("Polymorphic writer has a different discriminator");
-        var contents = invocation(encoded.get(encoded.size() - 1));
-        if (!contents.getScope().map(Object::toString).orElse("").equals("this")
-                || contents.getArguments().size() != 1
-                || !contents.getArgument(0).toString().equals(entry.rawOutput()))
-            throw new Unsupported("Unknown polymorphic contents writer");
-        var abstractWriter = method(source, contents.getNameAsString());
+        var key = AstPattern.statement("$output.writeEnum(this.$type);")
+                .require(
+                        encoded.get(discriminator),
+                        AstPattern.bindings().withName("output", entry.output()),
+                        "Polymorphic writer has a different discriminator");
+        String contents = AstPattern.statement("this.$contents($raw);")
+                .require(
+                        encoded.getLast(),
+                        AstPattern.bindings().withName("raw", entry.rawOutput()),
+                        "Unknown polymorphic contents writer")
+                .name("contents");
+        var abstractWriter = method(source, contents);
         if (!abstractWriter.isAbstract() || abstractWriter.getBody().isPresent())
             throw new Unsupported("Polymorphic contents writer has additional behavior");
         return new Structure(
-                enumerator,
-                typeField.getNameAsString(),
-                constructorField.getNameAsString(),
-                contents.getNameAsString(),
-                factory);
+                tag.discriminator(), key.name("type"), constructorField.getNameAsString(), contents, factory);
     }
 
     private void verifyFactoryArguments(MethodCallExpr factory, List<String> header, String input) {
@@ -182,11 +163,9 @@ record PolymorphicConstructorAnalyzer(Analyzer analyzer) {
         var payloadWriter = method(subtype, structure.contents());
         if (payloadWriter.getBody().isEmpty()) throw new Unsupported("Subclass has no contents writer");
         Wire payload;
-        if (body.isEmpty() && payloadWriter.getBody().get().isEmpty())
-            payload = new Wire("org.stackanvil.packetforge.commons.Unit", JavaAst.qualified("WireCodecs.UNIT"), "UNIT");
+        if (body.isEmpty() && payloadWriter.getBody().get().isEmpty()) payload = Wires.UNIT;
         else {
-            String modelKey = owner + "#contents",
-                    generated = MinecraftNames.generated(analyzer.index.source(owner)) + "_Contents";
+            String modelKey = owner + "#contents", generated = MinecraftNames.generated(subtype) + "_Contents";
             var lowered = new ProgramLowerer(analyzer, subtype, generated)
                     .lowerBodies(
                             body,
@@ -245,28 +224,16 @@ record PolymorphicConstructorAnalyzer(Analyzer analyzer) {
     }
 
     private MethodDeclaration method(SourceIndex.Source source, String name) {
-        var methods = source.declaration().getMethodsByName(name).stream()
-                .filter(m -> m.getParameters().size() == 1
-                        && m.getParameter(0).getTypeAsString().endsWith("ByteBuf"))
-                .toList();
-        if (methods.size() != 1) throw new Unsupported("Ambiguous polymorphic method: " + name);
-        return methods.getFirst();
-    }
-
-    private MethodCallExpr invocation(Statement statement) {
-        if (!(statement instanceof ExpressionStmt e) || !(e.getExpression() instanceof MethodCallExpr call))
-            throw new Unsupported("Expected a polymorphic writer call");
-        return call;
+        if (CodecMethods.bufferMethod(source, name, 1) instanceof MethodDeclaration method) return method;
+        throw new Unsupported("Expected a polymorphic method");
     }
 
     private String alias(Statement statement, String buffer) {
-        var variable = CodecHeader.declarator(statement, "Expected a polymorphic buffer wrapper");
-        if (!variable.getTypeAsString().equals("FriendlyByteBuf")
-                || !(variable.getInitializer().orElse(null) instanceof ObjectCreationExpr created)
-                || !created.getTypeAsString().equals("FriendlyByteBuf")
-                || created.getArguments().size() != 1
-                || !AstPattern.named(created.getArgument(0), buffer))
-            throw new Unsupported("Unknown buffer wrapper in polymorphic codec");
-        return variable.getNameAsString();
+        return AstPattern.statement("FriendlyByteBuf $alias = new FriendlyByteBuf($raw);")
+                .require(
+                        statement,
+                        AstPattern.bindings().withName("raw", buffer),
+                        "Unknown buffer wrapper in polymorphic codec")
+                .name("alias");
     }
 }

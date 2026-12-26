@@ -2,7 +2,6 @@ package org.stackanvil.packetforge.generator.analysis;
 
 import static org.stackanvil.packetforge.generator.flow.CodecFlow.*;
 
-import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.expr.*;
 import com.github.javaparser.ast.stmt.*;
 import java.util.*;
@@ -10,29 +9,36 @@ import org.stackanvil.packetforge.generator.flow.CodecFlow;
 import org.stackanvil.packetforge.generator.source.JavaAst;
 import org.stackanvil.packetforge.generator.source.SourceIndex.Unsupported;
 
-/**
- * Lowers normalized Java into ordered effects. Keep the Java bindings for emission so that
- * helper boundaries, casts, allocation guards and value normalization survive analysis.
- * Every nested read becomes a temporary at its Java evaluation point.
- */
+/** Lower statements in evaluation order. Only sequence rules need to inspect both loop bodies together. */
 final class FlowAnalyzer {
     private final List<String> fields;
-    private final Map<String, MethodDeclaration> helpers = new LinkedHashMap<>();
     private final JavaFlowEmitter bindings;
-
     private int sequence;
 
-    FlowAnalyzer(List<String> fields, Collection<MethodDeclaration> methods, JavaFlowEmitter bindings) {
+    FlowAnalyzer(List<String> fields, JavaFlowEmitter bindings) {
         this.bindings = bindings;
         this.fields = fields;
-        for (var method : methods) helpers.put(method.getNameAsString(), method);
     }
 
     JavaFlowEmitter.Bodies lower(BlockStmt reader, BlockStmt writer) {
-        var summary = SequenceFlow.match(reader, writer, fields);
-        var input = new Body(false).analyze(reader, summary);
-        var output = new Body(true).analyze(writer, summary);
-        return bindings.emit(new CodecFlow(input, output), reader, writer, helpers.values());
+        return lower(reader, writer, null, null);
+    }
+
+    JavaFlowEmitter.Bodies lower(
+            BlockStmt reader, BlockStmt writer, MinecraftJavaAdapter decode, MinecraftJavaAdapter encode) {
+        // A loop suffix or a fixed byte array is a single transfer with a checked inverse.
+        Optional<SequenceFlow.Summary> sequence = Optional.empty();
+        if (reader.findFirst(ArrayCreationExpr.class).isPresent()
+                || reader.findFirst(DoStmt.class).isPresent()
+                || reader.findFirst(ForStmt.class).isPresent()) {
+            if (decode != null) reader.getStatements().forEach(decode::prepare);
+            if (encode != null) writer.getStatements().forEach(encode::prepare);
+            sequence = SequenceFlow.match(reader, writer, fields);
+            decode = encode = null;
+        }
+        var input = new Body(false).analyze(reader, decode, sequence);
+        var output = new Body(true).analyze(writer, encode, sequence);
+        return bindings.emit(new CodecFlow.Program<>(input, output));
     }
 
     private static Unsupported unknown(Object node) {
@@ -60,24 +66,28 @@ final class FlowAnalyzer {
             buffer = parent.buffer;
         }
 
-        List<Step> analyze(BlockStmt body, Optional<SequenceFlow.Summary> summary) {
-
+        List<Instruction<Statement>> analyze(
+                BlockStmt body, MinecraftJavaAdapter prepare, Optional<SequenceFlow.Summary> summary) {
             var statements = body.getStatements();
             int prefixLength = summary.map(s -> writing ? s.writerPrefix() : s.readerPrefix())
                     .orElse(statements.size());
+            var program = new ArrayList<Instruction<Statement>>();
             for (var statement : statements.subList(0, prefixLength)) {
+                if (prepare != null) prepare.prepare(statement);
                 if (!writing
                         && statement instanceof ReturnStmt result
                         && statement == body.getStatement(statements.size() - 1))
                     construct(result.getExpression().orElseThrow(() -> unknown(statement)));
                 else step(statement);
+                program.add(new Instruction<>(effects, List.of(statement)));
+                effects.clear();
             }
             summary.ifPresent(sequence -> {
                 var aggregate = new Variable(String.join(",", sequence.fields()), true);
                 Step transfer = writing ? new Write(sequence.port(), aggregate) : new Read(aggregate, sequence.port());
-                effects.add(transfer);
+                program.add(new Instruction<>(List.of(transfer), statements.subList(prefixLength, statements.size())));
             });
-            return effects;
+            return program;
         }
 
         List<Step> steps(Statement statement) {
@@ -203,7 +213,7 @@ final class FlowAnalyzer {
                 effects.add(new Write(op.port(), op.movement() ? new Member(argument, "payload") : argument));
                 return;
             }
-            if (scope == null && helpers.containsKey(method)) {
+            if (scope == null && bindings.helpers.containsKey(method)) {
                 helper(call);
                 return;
             }
@@ -297,7 +307,7 @@ final class FlowAnalyzer {
                 var count = value(call.getArgument(1));
                 return new Product(List.of("stepCount", "payload"), List.of(count, read(op.port())));
             }
-            if (scope == null && helpers.containsKey(method)) return helper(call);
+            if (scope == null && bindings.helpers.containsKey(method)) return helper(call);
             if (scope == null) throw unknown(call);
             if (writing
                     && scope.equals(JavaAst.name("value"))
@@ -339,7 +349,7 @@ final class FlowAnalyzer {
         }
 
         Value helper(MethodCallExpr call) {
-            var method = helpers.get(call.getNameAsString());
+            var method = bindings.helpers.get(call.getNameAsString());
             var nested = new Body(this);
             if (!nested.active.add(method.getNameAsString())
                     || method.getParameters().size() != call.getArguments().size()) throw unknown(call);

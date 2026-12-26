@@ -4,9 +4,7 @@ import static org.stackanvil.packetforge.generator.source.SourceIndex.Unsupporte
 
 import com.github.javaparser.ast.body.*;
 import java.util.*;
-import org.stackanvil.packetforge.generator.schema.CodecAst;
 import org.stackanvil.packetforge.generator.schema.Schema.*;
-import org.stackanvil.packetforge.generator.schema.WireShape;
 import org.stackanvil.packetforge.generator.source.AstPattern;
 
 /** Preserve declaration order and require every constructor argument to reach its field unchanged. */
@@ -36,12 +34,6 @@ final class EnumDispatch {
 
     static Wire register(
             Analyzer analyzer, String table, Wire key, List<DispatchCase> cases, String enumName, String origin) {
-        Wire implementation = new Wire(
-                "org.stackanvil.packetforge.commons.Variant<" + key.type() + ">",
-                CodecAst.dispatch(key, cases, null),
-                new WireShape.Reference(WireShape.Kind.DISPATCH, table));
-        analyzer.dispatches.put(
-                table, new Dispatch(table, key, List.copyOf(cases), enumName, origin, implementation, "", ""));
-        return new Wire(implementation.type(), CodecAst.table(table), implementation.shape());
+        return analyzer.dispatch(table, key, cases, enumName, origin, "", "", null);
     }
 }

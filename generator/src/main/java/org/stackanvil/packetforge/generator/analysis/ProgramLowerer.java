@@ -2,7 +2,6 @@ package org.stackanvil.packetforge.generator.analysis;
 
 import static org.stackanvil.packetforge.generator.source.SourceIndex.Unsupported;
 
-import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.expr.*;
 import com.github.javaparser.ast.stmt.*;
 import java.util.*;
@@ -40,16 +39,6 @@ final class ProgramLowerer {
         return lowerBodies(methods.read(), methods.write(), methods.input(), methods.output(), methods.constructor());
     }
 
-    ModelLayout lowerSerializer(MethodDeclaration reader, MethodDeclaration writer) {
-        context.valueName = writer.getParameter(0).getNameAsString();
-        return lowerBodies(
-                reader.getBody().orElseThrow(() -> new Unsupported("Missing serializer reader body")),
-                writer.getBody().orElseThrow(() -> new Unsupported("Missing serializer writer body")),
-                reader.getParameter(0).getNameAsString(),
-                writer.getParameter(1).getNameAsString(),
-                false);
-    }
-
     ModelLayout lowerBodies(BlockStmt decode, BlockStmt encode, String input, String output, boolean constructorMode) {
         decode = decode.clone();
         encode = encode.clone();
@@ -61,15 +50,12 @@ final class ProgramLowerer {
         types.registerLocals(decode, encode);
         Set<String> used = usedFields(decode, encode);
         inferFields(decode, input, used);
-        decode.accept(new MinecraftJavaAdapter(context, types, input, false), null);
-        encode.accept(new MinecraftJavaAdapter(context, types, output, true), null);
-        renameBuffer(decode, input, "input");
-        renameBuffer(encode, output, "output");
-        if (context.bindings.operations.isEmpty()) throw new Unsupported("No wire operations");
         try {
-            var bodies = new FlowAnalyzer(
-                            List.copyOf(context.fields.keySet()), context.helperCode.values(), context.bindings)
-                    .lower(decode, encode);
+            var reader = new MinecraftJavaAdapter(context, types, input, false);
+            var writer = new MinecraftJavaAdapter(context, types, output, true);
+            var bodies = new FlowAnalyzer(List.copyOf(context.fields.keySet()), context.bindings)
+                    .lower(decode, encode, reader, writer);
+            if (context.bindings.operations.isEmpty()) throw new Unsupported("No wire operations");
             var layout = layout();
             return ModelLayout.program(layout, program(layout, bodies, constructorMode));
         } catch (SymbolicExecution.OutsideSubset problem) {
@@ -142,12 +128,6 @@ final class ProgramLowerer {
                                 ? inferred.get(entry.getKey())
                                 : types.valueType(entry.getValue()));
         if (!context.fields.keySet().containsAll(used)) throw new Unsupported("Imperative layout uses unknown fields");
-    }
-
-    private void renameBuffer(BlockStmt block, String original, String target) {
-        if (original.equals(target)) return;
-        for (var name : block.findAll(NameExpr.class))
-            if (name.getNameAsString().equals(original)) name.setName(target);
     }
 
     private List<Field> layout() {

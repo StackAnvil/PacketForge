@@ -15,6 +15,7 @@ import org.stackanvil.packetforge.generator.minecraft.TextWire;
 import org.stackanvil.packetforge.generator.schema.CodecAst;
 import org.stackanvil.packetforge.generator.schema.Schema.*;
 import org.stackanvil.packetforge.generator.schema.WireShape;
+import org.stackanvil.packetforge.generator.schema.Wires;
 import org.stackanvil.packetforge.generator.source.AstPattern;
 import org.stackanvil.packetforge.generator.source.JavaAst;
 import org.stackanvil.packetforge.generator.source.SourceIndex;
@@ -167,10 +168,7 @@ final class CodecRules {
             rule("ByteBufCodecs.map($$factory,$$key,$$value,$$max)", m -> m.map(m.limit())),
             rule("ByteBufCodecs.collection($$factory,$$inner)", m -> m.collection(UNBOUNDED)),
             rule("ByteBufCodecs.collection($$factory,$$inner,$$max)", m -> m.collection(m.limit())),
-            rule(
-                    "StreamCodec.unit($$value)",
-                    m -> new Wire(
-                            "org.stackanvil.packetforge.commons.Unit", JavaAst.qualified("WireCodecs.UNIT"), "UNIT")),
+            rule("StreamCodec.unit($$value)", m -> Wires.UNIT),
             rule("ResourceKey.streamCodec($$registry)", m -> scalar("Identifier")),
             rule("$$inner.cast()", Operands::inner),
             rule("$$inner.apply(ByteBufCodecs::optional)", Operands::optional),
@@ -190,7 +188,10 @@ final class CodecRules {
     }
 
     /** Resolve captured operands in the caller's environment without rewriting the source tree. */
-    record Scope(Function<Expression, Wire> codec, java.util.function.UnaryOperator<Expression> scalar) {}
+    record Scope(
+            Function<Expression, Wire> codec,
+            java.util.function.UnaryOperator<Expression> scalar,
+            Function<Expression, String> integer) {}
 
     static Match<Wire> match(MethodCallExpr call, Analyzer analyzer, SourceIndex.Source source, Scope scope) {
         // Explicit Java type witnesses do not change a codec factory’s wire operands.
@@ -223,7 +224,7 @@ final class CodecRules {
         }
 
         String limit() {
-            return captures.capture("max", scope.scalar().andThen(e -> analyzer.integer(e, source)));
+            return captures.capture("max", scope.integer());
         }
 
         Wire optional() {
@@ -264,10 +265,10 @@ final class CodecRules {
         Wire optionalTag() {
             var quota = expr("quota");
             var bound = NBT_BUDGET.matchLambda(quota);
-            String bytes = bound.map(b -> analyzer.integer(b.expression("bytes"), source))
-                    .orElse("2097152");
-            String depth = bound.map(b -> analyzer.integer(b.expression("depth"), source))
-                    .orElse("512");
+            String bytes =
+                    bound.map(b -> scope.integer().apply(b.expression("bytes"))).orElse("2097152");
+            String depth =
+                    bound.map(b -> scope.integer().apply(b.expression("depth"))).orElse("512");
             return new Wire(
                     "java.util.Optional<org.stackanvil.packetforge.commons.NbtTag>",
                     JavaAst.staticCall("NbtCodecs", "optionalTag", CodecAst.number(bytes), CodecAst.number(depth)),

@@ -56,7 +56,7 @@ final class ImperativeTypes {
         if (!visited.add(target.name())) return;
         if (target.declaration() instanceof ClassOrInterfaceDeclaration clazz)
             for (var parent : clazz.getExtendedTypes())
-                collectTypes(analyzer.index.source(analyzer.index.resolve(parent.getNameWithScope(), target)), visited);
+                collectTypes(analyzer.index.source(parent.getNameWithScope(), target), visited);
         if (target.declaration() instanceof RecordDeclaration record)
             for (var parameter : record.getParameters())
                 context.originalTypes.put(parameter.getNameAsString(), parameter.getTypeAsString());
@@ -123,8 +123,7 @@ final class ImperativeTypes {
         if (!value.kind().is(WireShape.Kind.MODEL))
             throw new Unsupported("Optional projection does not reference a wire record");
         var model = analyzer.models.get(value.kind().reference(WireShape.Kind.MODEL));
-        var target = analyzer.index.source(
-                analyzer.index.resolve(reference.getScope().toString(), source));
+        var target = analyzer.index.source(reference.getScope().toString(), source);
         var concrete = analyzer.index.source(model.originalName().split("#", 2)[0]);
         if (!inherits(concrete, target.name(), new HashSet<>()))
             throw new Unsupported("Optional getter belongs to another value type");
@@ -139,9 +138,7 @@ final class ImperativeTypes {
         if (value.name().equals(parent)) return true;
         if (!visited.add(value.name())) return false;
         for (var type : value.parents())
-            if (inherits(
-                    analyzer.index.source(analyzer.index.resolve(type.getNameWithScope(), value)), parent, visited))
-                return true;
+            if (inherits(analyzer.index.source(type.getNameWithScope(), value), parent, visited)) return true;
         return false;
     }
 
@@ -161,9 +158,6 @@ final class ImperativeTypes {
 
     private Wire simpleValueType(String name) {
         return switch (name) {
-            case "boolean", "byte", "short", "int", "long", "float", "double" ->
-                BufferOperations.scalar(Character.toUpperCase(name.charAt(0)) + name.substring(1));
-            case "UUID", "ChunkPos", "Identifier", "BlockPos" -> BufferOperations.scalar(name);
             case "CompoundTag" -> BufferOperations.NBT;
             case "Component" -> TextWire.component(false);
             case "Tag" -> CodecRules.bufferField("TAG");
@@ -177,7 +171,7 @@ final class ImperativeTypes {
                         "org.stackanvil.packetforge.commons.IntVector3",
                         JavaAst.qualified("VectorCodecs.INT"),
                         "VECTOR3I");
-            default -> null;
+            default -> BufferOperations.forType(name);
         };
     }
 
@@ -193,8 +187,7 @@ final class ImperativeTypes {
         if (raw.equals("Pair") && arguments.size() == 2) return pairType(arguments.get(0), arguments.get(1));
         if (raw.equals("Holder") && arguments.size() == 1)
             return valueType(arguments.get(0).asString());
-        if (raw.equals("ResourceKey"))
-            return new Wire("net.kyori.adventure.key.Key", JavaAst.qualified("WireCodecs.IDENTIFIER"), "IDENTIFIER");
+        if (raw.equals("ResourceKey")) return BufferOperations.scalar("Identifier");
         return null;
     }
 
@@ -218,7 +211,7 @@ final class ImperativeTypes {
     }
 
     private Wire namedValueType(String name) {
-        var target = analyzer.index.source(analyzer.index.resolve(name, source));
+        var target = analyzer.index.source(name, source);
         if (target.declaration() instanceof EnumDeclaration) {
             Model enumeration = analyzer.model(target.name());
             return Wires.ordinal(enumeration);
@@ -231,14 +224,14 @@ final class ImperativeTypes {
     }
 
     SourceIndex.Source helperOwner(String scope, String method) {
-        if (!scope.isEmpty()) return analyzer.index.source(analyzer.index.resolve(scope, source));
+        if (!scope.isEmpty()) return analyzer.index.source(scope, source);
         SourceIndex.Source target = source;
         while (true) {
             if (!target.declaration().getMethodsByName(method).isEmpty()) return target;
             if (target.declaration() instanceof ClassOrInterfaceDeclaration clazz
                     && clazz.getExtendedTypes().size() == 1) {
-                var parent = analyzer.index.source(
-                        analyzer.index.resolve(clazz.getExtendedTypes().get(0).getNameWithScope(), target));
+                var parent =
+                        analyzer.index.source(clazz.getExtendedTypes().get(0).getNameWithScope(), target);
                 if (!parent.declaration().getMethodsByName(method).isEmpty()) return parent;
             }
             int dot = target.name().lastIndexOf('.');

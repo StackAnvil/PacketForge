@@ -2,7 +2,7 @@
 
 PacketForge generates a standalone Minecraft protocol library from the official server jar. It uses Vineflower and JavaParser to recover packet registrations and serialization operations.
 
-This is an experimental generator, inspired by [MCProtocolLib](https://github.com/GeyserMC/MCProtocolLib). It is not a drop-in replacement. Minecraft 26.4 uses protocol version 778. The current generator emits codecs for **all 264 packet registrations**, with no unresolved registry payloads. This includes all 63 command argument types, 5 suggestion types, 123 data-component types, and 44 entity-metadata serializers.
+This is an experimental generator, inspired by [MCProtocolLib](https://github.com/GeyserMC/MCProtocolLib). It is not a drop-in replacement. PacketForge targets Minecraft 26.4 only (protocol 778). The current generator emits codecs for **all 264 packet registrations**, with no unresolved registry payloads. This includes all 63 command argument types, 5 suggestion types, 123 data-component types, and 44 entity-metadata serializers.
 
 ## Build
 
@@ -198,9 +198,9 @@ Login handlers leave all packets visible to application listeners. Applications 
 
 Run `./gradlew :protocol:generateProtocol` to trace a packet from Minecraft source to Java output. The generator reads source without loading game classes.
 
-To see which rules match the current version, run `./gradlew :generator:run --args='--rule-counts --strict'`. The generator prints counts for codec factories, model layouts, specialized handlers and command formats. Counts include nested calls, so one packet can use a rule several times. A zero count only applies to this run. Check other supported versions and test fixtures before removing a rule.
+To see which rules match the current version, run `./gradlew :generator:run --args='--rule-counts --strict'`. The generator prints counts for codec factories, model layouts, and specialized handlers. Counts include nested calls, so one packet can use a rule several times. A zero count only applies to this run. Check the fixtures before removing a rule.
 
-Run `./generator/audit.sh` to measure the handwritten generator and count rule matches for each cached Minecraft version. Pass a revision, such as `./generator/audit.sh HEAD~1`, to include the generator diff since that revision. The audit writes generated files under `build/audit`.
+Run `./generator/audit.sh` to measure the handwritten generator and count rule matches for the version in `gradle.properties` when its sources are cached. Pass a revision, such as `./generator/audit.sh HEAD~1`, to include the generator diff since that revision. The audit writes generated files under `build/audit`.
 
 The audit counts physical lines and ranks methods by length and estimated cyclomatic complexity. Each method starts at one. Branches, loops, catch clauses, nondefault switch arms and short-circuit operators add one each. The audit also lists class-based AST searches, selected Minecraft string literals and explicit unsupported cases by file. These counts help locate code for review. A diagnostic can cover many packets.
 
@@ -222,7 +222,9 @@ Start in `build/minecraft/26.4/sources/net/minecraft/network/protocol/game/GameP
 
 **Health update.** `ClientboundSetHealthPacket` uses a buffer constructor and a writer. The constructor reads a float, a variable-length integer and another float. `BufferOperations` pairs those reads with the writes. The generated record has three fields in that order. The middle field, `food`, uses `WireCodecs.VAR_INT`. Replacing the writer with `writeInt` changes the bytes even though the Java field still has type `int`.
 
-**Command suggestions.** Follow `ServerboundCommandSuggestionPacket.STREAM_CODEC` into `createStreamCodec(32500)`. The factory passes `maxLength` to `ByteBufCodecs.stringUtf8`. `StaticCodecResolver` follows the argument into the factory. `CodecRules` builds the expression `WireCodecs.string(32500)` for the second field, `command`. Check the registered field before copying this limit. The chat-only reader calls the same factory with 256.
+**Command suggestions.** Follow `ServerboundCommandSuggestionPacket.STREAM_CODEC` into `createStreamCodec(32500)`. The factory passes `maxLength` to `ByteBufCodecs.stringUtf8`. `ExpressionEvaluator` follows the argument into the factory. `CodecRules` builds the expression `WireCodecs.string(32500)` for the second field, `command`. Check the registered field before copying this limit. The chat-only reader calls the same factory with 256.
+
+**Command trees.** Use `CommandTreeCodecs.node(arguments, suggestions)` with the two registry codecs. This replaces the old `node(Map)` overload. The generator reads both registries from the 26.4 sources.
 
 ### Choose an extraction rule
 
@@ -234,7 +236,7 @@ Use `$$body: {}` in a statement pattern to capture a complete branch or loop bod
 
 Use `AstPattern.first` for alternatives and `suffix` for a trailing statement sequence. Use `refine` to match a captured expression with the same bindings. For example, `QueryPayloadFallback` checks that the lower bound, upper bound and skip call use the same length variable.
 
-`ProgramLowerer` uses `MinecraftJavaAdapter` to resolve game types and bind buffer operations to codecs. `FlowAnalyzer` follows nested reads, helper arguments, optional values and constructor projections in evaluation order. It builds one pair of ordered `CodecFlow` programs for the reader and writer.
+`ProgramLowerer` uses `MinecraftJavaAdapter` to resolve game types and bind buffer operations to codecs. `FlowAnalyzer` follows nested reads, helper arguments, optional values and constructor projections in evaluation order. Each instruction in a `CodecFlow.Program` pairs the wire operations with the Java statements that implement them. The verifier and emitter use the same instruction order.
 
 `SymbolicExecution` gives each read a unique position. It follows decoded fields into the writer and checks the order, count, wire shape and origin of each write. It branches on boolean values, bit tests and integer or enum tags. When a writer rebuilds a packed word, the executor checks the tested flags and any shifted payload. Unused flag bits can change.
 

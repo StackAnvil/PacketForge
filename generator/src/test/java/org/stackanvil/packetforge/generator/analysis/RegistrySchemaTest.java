@@ -137,10 +137,10 @@ class RegistrySchemaTest {
             """);
         Analyzer analyzer = new Analyzer(sources);
         var context = analyzer.index.source("net.minecraft.fixture.Values");
-        var resolver = new StaticCodecResolver(analyzer);
-        var first = resolver.codec(new StaticCodecResolver.Value(
+        var resolver = analyzer.evaluator;
+        var first = resolver.codec(new ExpressionEvaluator.Value(
                 StaticJavaParser.parseExpression("Filterable.streamCodec(ByteBufCodecs.VAR_INT)"), context));
-        var second = resolver.codec(new StaticCodecResolver.Value(
+        var second = resolver.codec(new ExpressionEvaluator.Value(
                 StaticJavaParser.parseExpression("Filterable.streamCodec(ByteBufCodecs.STRING_UTF8)"), context));
         assertNotEquals(first.type(), second.type());
         assertEquals(

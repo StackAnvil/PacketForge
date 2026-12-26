@@ -25,28 +25,25 @@ class CommandPacketAnalyzerTest {
                 TreePacket(List<TreePacket.Entry> nodes, int root) {
                     this.entries = nodes; this.rootIndex = root; validateGraph(this.entries);
                 }
-                static TreePacket.Entry decodeNode(FriendlyByteBuf buffer) {
+                static TreePacket.Entry decodeNode(RegistryFriendlyByteBuf buffer) {
                     final byte mask = (buffer.readByte());
                     int[] links = buffer.readVarIntArray();
                     int redirectTo = (mask & 0x08) != 0 ? buffer.readVarInt() : 0;
                     TreePacket.Stub content = decodeContent(buffer, mask);
                     return new TreePacket.Entry(content, mask, redirectTo, links);
                 }
-                static TreePacket.Stub decodeContent(FriendlyByteBuf buffer, byte mask) {
+                static TreePacket.Stub decodeContent(RegistryFriendlyByteBuf buffer, byte mask) {
                     int kind = mask & 3;
                     if (kind == 2) {
-                        String label = buffer.readUtf(); int parserId = buffer.readVarInt();
-                        ArgumentTypeInfo<?, ?> parser = BuiltInRegistries.COMMAND_ARGUMENT_TYPE.byId(parserId);
-                        if (parser == null) return null;
-                        ArgumentTypeInfo.Template<?> template = parser.deserializeFromNetwork(buffer);
-                        Identifier suggestion = (mask & 16) != 0 ? buffer.readIdentifier() : null;
-                        return new TreePacket.Argument(label, template, suggestion);
-                    } else if (kind == 1) {
-                        String text = buffer.readUtf(); return new TreePacket.Literal(text);
-                    } else return null;
+                        StreamCodec<RegistryFriendlyByteBuf, ? extends TreePacket.Stub> codec = (mask & 16) != 0
+                            ? Suggested.CODEC : Argument.CODEC;
+                        return codec.decode(buffer);
+                    } else {
+                        return kind == 1 ? Literal.CODEC.decode(buffer) : null;
+                    }
                 }
                 record Entry(TreePacket.Stub stub, int flags, int redirect, int[] children) {
-                    void write(FriendlyByteBuf target) {
+                    void write(RegistryFriendlyByteBuf target) {
                         target.writeByte(this.flags); target.writeVarIntArray(this.children);
                         if ((this.flags & 8) != 0) target.writeVarInt(this.redirect);
                         if (this.stub != null) this.stub.write(target);
@@ -58,20 +55,6 @@ class CommandPacketAnalyzerTest {
                     }
                 }
                 interface Stub {}
-                record Argument(String id, Object argumentType, Identifier suggestionId) implements TreePacket.Stub {
-                    void write(FriendlyByteBuf target) {
-                        target.writeUtf(this.id); encodeParser(target, this.argumentType);
-                        if (this.suggestionId != null) target.writeIdentifier(this.suggestionId);
-                    }
-                    static void encodeParser(FriendlyByteBuf target, Object template) { encodeParser(target, template.type(), template); }
-                    static void encodeParser(FriendlyByteBuf target, Object parser, Object template) {
-                        target.writeVarInt(BuiltInRegistries.COMMAND_ARGUMENT_TYPE.getId(parser));
-                        parser.serializeToNetwork((T) template, target);
-                    }
-                }
-                record Literal(String id) implements TreePacket.Stub {
-                    void write(FriendlyByteBuf target) { target.writeUtf(this.id); }
-                }
                 static void validateGraph(List<TreePacket.Entry> tree) {
                     validateGraph(tree, TreePacket.Entry::isBuildable); validateGraph(tree, TreePacket.Entry::isResolvable);
                 }
@@ -112,8 +95,7 @@ class CommandPacketAnalyzerTest {
                 .replaceAll("\\bprogress\\b", "changed")
                 .replaceAll("\\bdecodeNode\\b", "readEntry")
                 .replaceAll("\\bdecodeContent\\b", "readValue")
-                .replaceAll("\\bvalidateGraph\\b", "checkDependencies")
-                .replaceAll("\\bencodeParser\\b", "writeType");
+                .replaceAll("\\bvalidateGraph\\b", "checkDependencies");
         assertEquals("net.minecraft.fixture.TreePacket.Entry", inspect(renamed).name());
     }
 
@@ -121,9 +103,7 @@ class CommandPacketAnalyzerTest {
     void extraParenthesesCommentsAndBranchBracesDoNotChangeTheLayout() throws Exception {
         String equivalent = SOURCE.replace("mask & 0x08", "((mask) & (8))")
                 .replace("buffer.readVarIntArray()", "(buffer.readVarIntArray())")
-                .replace(
-                        "if (parser == null) return null;",
-                        "if ((parser) == (null)) { /* No known parser. */ return null; }");
+                .replace("return codec.decode(buffer);", "/* selected by flags */ return (codec.decode(buffer));");
         assertEquals(
                 "net.minecraft.fixture.TreePacket.Entry", inspect(equivalent).name());
     }
@@ -137,10 +117,10 @@ class CommandPacketAnalyzerTest {
                 SOURCE.replace(
                         "int[] links = buffer.readVarIntArray();",
                         "int[] links = buffer.readVarIntArray(); buffer.readByte();"),
-                SOURCE.replace("parser.deserializeFromNetwork(buffer)", "parser.otherCodec(buffer)"),
+                SOURCE.replace("codec.decode(buffer)", "codec.otherCodec(buffer)"),
                 SOURCE.replace("content, mask, redirectTo, links", "content, mask, 0, links"),
                 SOURCE.replace("target.writeByte(this.flags)", "target.writeByte(this.flags | 4)"),
-                SOURCE.replace("target.writeUtf(this.id)", "target.writeIdentifier(this.id)"))) {
+                SOURCE.replace("mask & 16", "mask & 32"))) {
             assertThrows(SourceIndex.Unsupported.class, () -> inspect(body));
         }
     }
@@ -163,8 +143,8 @@ class CommandPacketAnalyzerTest {
         for (String body : List.of(
                 SOURCE.replace("Stub stub, int flags, int redirect", "Stub stub, int redirect, int flags"),
                 SOURCE.replace(
-                        "record Literal(String id) implements TreePacket.Stub {",
-                        "record Literal(String id) implements TreePacket.Stub { Literal { if (id.isEmpty()) throw new IllegalArgumentException(); }"))) {
+                        "int[] children) {",
+                        "int[] children) { Entry { if (flags == 0) throw new IllegalArgumentException(); }"))) {
             var failure = assertThrows(SourceIndex.Unsupported.class, () -> inspect(body));
             assertTrue(failure.getMessage().startsWith("Command wire record has a different layout or constructor:"));
         }

@@ -69,7 +69,7 @@ record LoginQueryAnalyzer(Analyzer analyzer) {
         if (!(read.expression("payload") instanceof MethodCallExpr payloadRead))
             throw new Unsupported("Query payload reader is not a call");
         var fallback = QueryPayloadFallback.parse(analyzer, payloadRead, answer, source);
-        Wire transaction = new Wire("int", JavaAst.qualified("WireCodecs.VAR_INT"), "VAR_INT");
+        Wire transaction = BufferOperations.scalar("VarInt");
         List<Field> fields = new ArrayList<>();
         fields.add(new Field("transactionId", "int", transaction, transaction));
         if (!answer) {

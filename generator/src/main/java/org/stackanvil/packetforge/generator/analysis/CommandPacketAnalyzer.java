@@ -46,42 +46,6 @@ record CommandPacketAnalyzer(Analyzer analyzer) {
                 if (this.stub != null) this.stub.write($output);
             }
             """);
-    private static final AstPattern STUB_READER = AstPattern.statement("""
-            {
-                int $type = $flags & 3;
-                if ($type == 2) {
-                    String $name = $input.readUtf();
-                    int $id = $input.readVarInt();
-                    $Info $info = BuiltInRegistries.COMMAND_ARGUMENT_TYPE.byId($id);
-                    if ($info == null) return null;
-                    $Template $argument = $info.deserializeFromNetwork($input);
-                    $Identifier $suggestion = ($flags & 16) != 0 ? $input.readIdentifier() : null;
-                    return new $Argument($name, $argument, $suggestion);
-                } else if ($type == 1) {
-                    String $literal = $input.readUtf();
-                    return new $Literal($literal);
-                } else return null;
-            }
-            """);
-    private static final AstPattern ARGUMENT_WRITER = AstPattern.statement("""
-            {
-                $output.writeUtf(this.id);
-                $serialize($output, this.argumentType);
-                if (this.suggestionId != null) $output.writeIdentifier(this.suggestionId);
-            }
-            """);
-    private static final AstPattern SELECT_SERIALIZER = AstPattern.statement("""
-            { $serialize($output, $value.type(), $value); }
-            """);
-    private static final AstPattern WRITE_SERIALIZER = AstPattern.statement("""
-            {
-                $output.writeVarInt(BuiltInRegistries.COMMAND_ARGUMENT_TYPE.getId($info));
-                $info.serializeToNetwork((T) $value, $output);
-            }
-            """);
-    private static final AstPattern LITERAL_WRITER = AstPattern.statement("""
-            { $output.writeUtf(this.id); }
-            """);
     private static final AstPattern PACKET_CONSTRUCTOR = AstPattern.statement("""
             {
                 this.entries = $entries;
@@ -114,7 +78,7 @@ record CommandPacketAnalyzer(Analyzer analyzer) {
             }
             """);
 
-    record Layout(SourceIndex.Source entry, String stubReader, boolean registryBacked) {}
+    record Layout(SourceIndex.Source entry, Bindings stubs) {}
 
     private static final AstPattern REGISTRY_VIEW = AstPattern.expression(
             "$raw.mapStream($s -> new RegistryFriendlyByteBuf($s.unwrap(), RegistryAccess.fromRegistryOfRegistries(BuiltInRegistries.REGISTRY)))");
@@ -130,11 +94,7 @@ record CommandPacketAnalyzer(Analyzer analyzer) {
 
     ModelLayout lower(Expression codec, SourceIndex.Source source) {
         var layout = inspect(codec, source);
-        if (!layout.registryBacked())
-            return analyzer.counted(
-                    "commands.legacy", legacyNodes(layout.entry(), new CommandArgumentAnalyzer(analyzer).table()));
-        return analyzer.counted(
-                "commands.registry", registryNodes(layout.entry(), source.method(layout.stubReader(), 2), source));
+        return registryNodes(layout.entry(), layout.stubs(), source);
     }
 
     Layout inspect(Expression codec, SourceIndex.Source source) {
@@ -157,25 +117,13 @@ record CommandPacketAnalyzer(Analyzer analyzer) {
                 writer.getBody().orElseThrow(),
                 AstPattern.parameters(writer, "output"),
                 "Command node writer differs from its reader");
-        if (mapped.isEmpty()) verifyStubs(source, header.name("readStub"));
-        verifyValidation(source, entry);
-        return new Layout(entry, header.name("readStub"), mapped.isPresent());
-    }
 
-    private ModelLayout legacyNodes(SourceIndex.Source entry, Wire table) {
-        String name = table.kind().reference(WireShape.Kind.DISPATCH);
-        Wire entries = new Wire(
-                "java.util.List<org.stackanvil.packetforge.commons.CommandNode>",
-                CodecAst.factory(
-                        "list",
-                        JavaAst.staticCall("CommandTreeCodecs", "node", CodecAst.tableMethod(name, "_payloads")),
-                        CodecAst.unbounded()),
-                "command-nodes<" + table.shape() + ">");
-        return nodes(entry, entries);
+        verifyValidation(source, entry);
+        return new Layout(entry, inspectStubs(source.method(header.name("readStub"), 2), source));
     }
 
     private ModelLayout nodes(SourceIndex.Source entry, Wire entries) {
-        Wire root = new Wire("int", JavaAst.qualified("WireCodecs.VAR_INT"), "VAR_INT");
+        Wire root = BufferOperations.scalar("VarInt");
         return ModelLayout.validated(
                 List.of(
                         new Field("entries", "List<" + entry.name() + ">", entries, entries),
@@ -185,7 +133,7 @@ record CommandPacketAnalyzer(Analyzer analyzer) {
     }
 
     // The branch flags define each stub's role. Follow the selected codecs instead of guessing class names.
-    private ModelLayout registryNodes(SourceIndex.Source entry, MethodDeclaration reader, SourceIndex.Source source) {
+    private Bindings inspectStubs(MethodDeclaration reader, SourceIndex.Source source) {
         var stubs = AstPattern.statement("""
         {
             int $type = $flags & 3;
@@ -210,6 +158,10 @@ record CommandPacketAnalyzer(Analyzer analyzer) {
                         .equals(analyzer.index.resolve(
                                 reader.getType().asClassOrInterfaceType().getNameWithScope(), source)))
             throw new Unsupported("Command stub codec differs from the reader return type");
+        return stubs;
+    }
+
+    private ModelLayout registryNodes(SourceIndex.Source entry, Bindings stubs, SourceIndex.Source source) {
         stubFields(source, stubs.expression("literal"), List.of("id"));
         var plain = stubFields(source, stubs.expression("plain"), List.of("id", "argument"));
         var suggested =
@@ -240,8 +192,7 @@ record CommandPacketAnalyzer(Analyzer analyzer) {
 
     private List<Field> stubFields(SourceIndex.Source source, Expression codec, List<String> fields) {
         if (!(codec instanceof FieldAccessExpr access)) throw new Unsupported("Expected a command stub codec field");
-        var stub =
-                analyzer.index.source(analyzer.index.resolve(access.getScope().toString(), source));
+        var stub = analyzer.index.source(access.getScope().toString(), source);
         requireWireRecord(stub, fields);
         var writer = stub.method("write", 1);
         AstPattern.statement("$codec.encode($output,this);")
@@ -256,42 +207,6 @@ record CommandPacketAnalyzer(Analyzer analyzer) {
         if (!layout.getFirst().read().equals(Wires.string("32767")))
             throw new Unsupported("Expected a string id in the command stub");
         return layout;
-    }
-
-    private void verifyStubs(SourceIndex.Source source, String helper) {
-        var reader = source.method(helper, 2);
-        var stubs = STUB_READER.require(
-                reader.getBody().orElseThrow(),
-                AstPattern.parameters(reader, "input", "flags"),
-                "Unknown command argument payload or suggestion layout");
-        var argument = capturedSource(stubs, "Argument", source);
-        requireWireRecord(argument, List.of("id", "argumentType", "suggestionId"));
-        var writer = argument.method("write", 1);
-        var written = ARGUMENT_WRITER.require(
-                writer.getBody().orElseThrow(),
-                AstPattern.parameters(writer, "output"),
-                "Unknown command argument writer");
-        verifyArgumentSerializer(argument, written.name("serialize"));
-        var literal = capturedSource(stubs, "Literal", source);
-        requireWireRecord(literal, List.of("id"));
-        var literalWriter = literal.method("write", 1);
-        LITERAL_WRITER.require(
-                literalWriter.getBody().orElseThrow(),
-                AstPattern.parameters(literalWriter, "output"),
-                "Literal node writer has additional operations");
-    }
-
-    private void verifyArgumentSerializer(SourceIndex.Source source, String helper) {
-        var selector = source.method(helper, 2);
-        SELECT_SERIALIZER.require(
-                selector.getBody().orElseThrow(),
-                AstPattern.parameters(selector, "output", "value").withName("serialize", helper),
-                "Argument serializer selection transforms its type");
-        var network = source.method(helper, 3);
-        WRITE_SERIALIZER.require(
-                network.getBody().orElseThrow(),
-                AstPattern.parameters(network, "output", "info", "value"),
-                "Unknown command argument network writer");
     }
 
     private void verifyValidation(SourceIndex.Source source, SourceIndex.Source entry) {

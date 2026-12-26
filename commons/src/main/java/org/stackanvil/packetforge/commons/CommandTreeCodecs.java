@@ -1,34 +1,10 @@
 package org.stackanvil.packetforge.commons;
 
 import java.util.*;
-import net.kyori.adventure.key.Key;
 
 /** Command nodes with registered argument payloads and independent dependency graphs. */
 public final class CommandTreeCodecs {
     private CommandTreeCodecs() {}
-
-    public static <A extends TypedPayload<Integer>> PacketCodec<CommandNode<A, Key>> node(
-            Map<Integer, PacketCodec<A>> schemas) {
-        var codecs = Map.copyOf(schemas);
-        PacketCodec<A> argument = WireCodecs.of(
-                input -> {
-                    int id = WireCodecs.VAR_INT.decode(input);
-                    var codec = codecs.get(id);
-                    if (codec == null) return null;
-                    A value = codec.decode(input);
-                    if (value.type() != id)
-                        throw new IllegalArgumentException("Command argument discriminator does not match its codec");
-                    return value;
-                },
-                (output, value) -> {
-                    int id = value.type();
-                    var codec = codecs.get(id);
-                    if (codec == null) throw new IllegalArgumentException("Unknown command argument ID " + id);
-                    WireCodecs.VAR_INT.encode(output, id);
-                    codec.encode(output, value);
-                });
-        return node(argument, WireCodecs.IDENTIFIER);
-    }
 
     public static <A extends TypedPayload<Integer>, S> PacketCodec<CommandNode<A, S>> node(
             PacketCodec<A> arguments, PacketCodec<S> suggestions) {
@@ -41,9 +17,8 @@ public final class CommandTreeCodecs {
                     if ((flags & 3) == 2) {
                         String name = WireCodecs.STRING.decode(input);
                         A value = arguments.decode(input);
-                        if (value != null)
-                            stub = new CommandNode.Argument<>(
-                                    name, value, (flags & 16) != 0 ? suggestions.decode(input) : null);
+                        stub = new CommandNode.Argument<>(
+                                name, value, (flags & 16) != 0 ? suggestions.decode(input) : null);
                     } else if ((flags & 3) == 1) stub = new CommandNode.Literal<>(WireCodecs.STRING.decode(input));
                     return new CommandNode<>(flags, children, redirect, stub);
                 },

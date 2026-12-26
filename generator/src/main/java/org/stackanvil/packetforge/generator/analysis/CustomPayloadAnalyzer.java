@@ -6,11 +6,8 @@ import com.github.javaparser.StaticJavaParser;
 import com.github.javaparser.ast.expr.*;
 import com.github.javaparser.ast.stmt.*;
 import java.util.*;
-import org.stackanvil.packetforge.generator.schema.CodecAst;
 import org.stackanvil.packetforge.generator.schema.Schema.*;
-import org.stackanvil.packetforge.generator.schema.WireShape;
 import org.stackanvil.packetforge.generator.source.AstPattern;
-import org.stackanvil.packetforge.generator.source.JavaAst;
 import org.stackanvil.packetforge.generator.source.SourceIndex;
 
 /** Recovers declared channel codecs and the bounded remaining-byte fallback. */
@@ -63,7 +60,7 @@ record CustomPayloadAnalyzer(Analyzer analyzer) {
                 && array.getInitializer().isPresent())
             entries = List.copyOf(array.getInitializer().get().getValues());
         else throw new Unsupported("Custom payload table is not a static list");
-        var resolver = new StaticCodecResolver(analyzer);
+        var resolver = analyzer.evaluator;
         List<DispatchCase> cases = new ArrayList<>();
         Set<String> channels = new HashSet<>();
         for (var entry : entries) {
@@ -71,13 +68,13 @@ record CustomPayloadAnalyzer(Analyzer analyzer) {
                     || !pair.getType().getNameAsString().equals("TypeAndCodec")
                     || pair.getArguments().size() != 2)
                 throw new Unsupported("Custom payload entry is not a type-codec pair");
-            var type = resolver.resolve(new StaticCodecResolver.Value(pair.getArgument(0), source));
+            var type = resolver.resolve(new ExpressionEvaluator.Value(pair.getArgument(0), source));
             if (type.expression() instanceof MethodCallExpr factory
                     && factory.getScope().isPresent()) {
                 var reference =
                         StaticJavaParser.parseExpression(factory.getScope().get() + "::" + factory.getNameAsString());
                 type = resolver.invoke(
-                        new StaticCodecResolver.Value(reference, type.source()),
+                        new ExpressionEvaluator.Value(reference, type.source()),
                         factory.getArguments().stream().map(type::child).toList());
             }
             String id = resolver.identifier(resolver.accessor(type, "id"));
@@ -89,27 +86,11 @@ record CustomPayloadAnalyzer(Analyzer analyzer) {
                 + Integer.toUnsignedString((sourceKey + "#custom:" + limit + "#"
                                 + cases.stream().map(DispatchCase::identity).toList())
                         .hashCode());
-        Wire key = new Wire("net.kyori.adventure.key.Key", JavaAst.qualified("WireCodecs.IDENTIFIER"), "IDENTIFIER");
+        Wire key = BufferOperations.scalar("Identifier");
         Wire fallbackWire = new RemainingBytes(
                         limit, "net.minecraft.network.protocol.common.custom.DiscardedPayload#codec")
                 .readWire();
-        Wire implementation = new Wire(
-                "org.stackanvil.packetforge.commons.Variant<net.kyori.adventure.key.Key>",
-                CodecAst.dispatch(key, cases, fallbackWire),
-                new WireShape.Reference(WireShape.Kind.DISPATCH, name));
         String field = sourceKey.contains("#") ? sourceKey.substring(sourceKey.indexOf('#') + 1) : "STREAM_CODEC";
-        analyzer.dispatches.put(
-                name,
-                new Dispatch(
-                        name,
-                        key,
-                        List.copyOf(cases),
-                        source.name(),
-                        call.toString(),
-                        implementation,
-                        "",
-                        field,
-                        fallbackWire));
-        return new Wire(implementation.type(), CodecAst.table(name), implementation.shape());
+        return analyzer.dispatch(name, key, cases, source.name(), call.toString(), "", field, fallbackWire);
     }
 }

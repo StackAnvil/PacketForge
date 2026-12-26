@@ -6,7 +6,6 @@ import com.github.javaparser.ast.body.*;
 import com.github.javaparser.ast.expr.*;
 import com.github.javaparser.ast.stmt.*;
 import java.util.*;
-import org.stackanvil.packetforge.generator.schema.CodecAst;
 import org.stackanvil.packetforge.generator.schema.Schema.*;
 import org.stackanvil.packetforge.generator.schema.WireShape;
 import org.stackanvil.packetforge.generator.source.AstPattern;
@@ -27,10 +26,12 @@ record EntityMetadataAnalyzer(Analyzer analyzer) {
     Wire table() {
         var source = analyzer.index.source("net.minecraft.network.syncher.EntityDataSerializers");
         String name = "dispatch_" + Integer.toUnsignedString((source.name() + "#SERIALIZERS").hashCode());
-        if (analyzer.dispatches.containsKey(name)) return reference(analyzer.dispatches.get(name));
+        if (analyzer.dispatches.containsKey(name))
+            return analyzer.dispatchReference(
+                    name, analyzer.dispatches.get(name).key());
         List<DispatchCase> cases = new ArrayList<>();
         List<RegistryGap> gaps = new ArrayList<>();
-        var resolver = new StaticCodecResolver(analyzer);
+        var resolver = analyzer.evaluator;
         for (var member : source.declaration().getMembers())
             if (member instanceof InitializerDeclaration initializer && initializer.isStatic()) {
                 for (var statement : initializer.getBody().getStatements()) {
@@ -55,7 +56,7 @@ record EntityMetadataAnalyzer(Analyzer analyzer) {
                                         .orElse("")
                                         .equals("EntityDataSerializer")
                                 && AstPattern.calls(factory, "forValueType", 1)) {
-                            var type = analyzer.index.source(analyzer.index.resolve("EntityDataSerializer", source));
+                            var type = analyzer.index.source("EntityDataSerializer", source);
                             var methods = type.declaration().getMethodsByName("forValueType");
                             if (methods.size() != 1
                                     || methods.getFirst().getParameters().size() != 1
@@ -76,7 +77,7 @@ record EntityMetadataAnalyzer(Analyzer analyzer) {
                             codec = analyzer.codec(factory.getArgument(0), source);
                         } else
                             codec = resolver.codec(
-                                    resolver.accessor(new StaticCodecResolver.Value(value, source), "codec"));
+                                    resolver.accessor(new ExpressionEvaluator.Value(value, source), "codec"));
                         cases.add(new DispatchCase(Integer.toString(id), codec, fieldName));
                     } catch (Unsupported missing) {
                         gaps.add(new RegistryGap(id, fieldName, missing.getMessage()));
@@ -84,37 +85,10 @@ record EntityMetadataAnalyzer(Analyzer analyzer) {
                 }
             }
         if (cases.isEmpty() && gaps.isEmpty()) throw new Unsupported("No entity serializers were registered");
-        if (!gaps.isEmpty()) {
-            analyzer.registryGaps.put("ENTITY_DATA_SERIALIZERS", List.copyOf(gaps));
-            throw new Unsupported("Entity serializer table has "
-                    + gaps.size()
-                    + " unresolved payloads; first: "
-                    + gaps.getFirst().reason());
-        }
-        analyzer.registryGaps.remove("ENTITY_DATA_SERIALIZERS");
+        analyzer.requireComplete("ENTITY_DATA_SERIALIZERS", gaps);
         Wire key = new Wire("int", JavaAst.qualified("WireCodecs.VAR_INT"), "ENTITY_DATA_SERIALIZER_ID");
-        Wire implementation = new Wire(
-                "org.stackanvil.packetforge.commons.Variant<Integer>",
-                CodecAst.dispatch(key, cases, null),
-                new WireShape.Reference(WireShape.Kind.DISPATCH, name));
-        Dispatch definition = new Dispatch(
-                name,
-                key,
-                List.copyOf(cases),
-                source.name(),
-                "registerSerializer",
-                implementation,
-                "ENTITY_DATA_SERIALIZERS",
-                "");
-        analyzer.dispatches.put(name, definition);
-        return reference(definition);
-    }
-
-    private Wire reference(Dispatch definition) {
-        return new Wire(
-                definition.implementation().type(),
-                CodecAst.table(definition.name()),
-                new WireShape.Reference(WireShape.Kind.DISPATCH, definition.name()));
+        return analyzer.dispatch(
+                name, key, cases, source.name(), "registerSerializer", "ENTITY_DATA_SERIALIZERS", "", null);
     }
 
     Wire read(MethodCallExpr call, String input, SourceIndex.Source source) {

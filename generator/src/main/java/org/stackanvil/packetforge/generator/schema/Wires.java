@@ -19,6 +19,8 @@ public final class Wires {
                 new WireShape.Container("either", List.of(left.kind(), right.kind())));
     }
 
+    public static final Wire UNIT =
+            new Wire("org.stackanvil.packetforge.commons.Unit", JavaAst.qualified("WireCodecs.UNIT"), "UNIT");
     public static final Wire VECTOR =
             new Wire("org.stackanvil.packetforge.commons.Vector3", JavaAst.qualified("VectorCodecs.DOUBLE"), "VECTOR3");
 

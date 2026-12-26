@@ -105,7 +105,7 @@ record ActionSetAnalyzer(Analyzer analyzer) {
                 JavaAst.expressionStatement(bindings.write(mask, "output", actions)),
                 JavaAst.expressionStatement(
                         bindings.write(entryCodec, "output", JavaAst.call(JavaAst.name("value"), "entries"))));
-        var bodies = new FlowAnalyzer(List.of("actions", "entries"), List.of(), bindings).lower(decoder, encoder);
+        var bodies = new FlowAnalyzer(List.of("actions", "entries"), bindings).lower(decoder, encoder);
         return ModelLayout.program(
                 List.of(
                         new Field("actions", "EnumSet<" + enumName + ">", mask, mask),
@@ -198,7 +198,7 @@ record ActionSetAnalyzer(Analyzer analyzer) {
                 || !(body.get(0) instanceof ReturnStmt returned)
                 || !(returned.getExpression().orElse(null) instanceof ObjectCreationExpr creation))
             throw new Unsupported("Action builder has extra result operations");
-        var entrySource = analyzer.index.source(analyzer.index.resolve(creation.getTypeAsString(), builder));
+        var entrySource = analyzer.index.source(creation.getTypeAsString(), builder);
         if (!(entrySource.declaration() instanceof RecordDeclaration record)
                 || creation.getArguments().size() != record.getParameters().size()
                 || record.getMembers().stream()

@@ -221,7 +221,7 @@ class FlowAnalyzerTest {
     }
 
     private static void check(List<String> fields, String reader, String writer) {
-        new FlowAnalyzer(fields, List.of(), new JavaFlowEmitter())
+        new FlowAnalyzer(fields, new JavaFlowEmitter())
                 .lower(StaticJavaParser.parseBlock(reader), StaticJavaParser.parseBlock(writer));
     }
 

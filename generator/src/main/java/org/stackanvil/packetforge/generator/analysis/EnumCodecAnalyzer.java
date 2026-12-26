@@ -56,8 +56,7 @@ record EnumCodecAnalyzer(Analyzer analyzer) {
         if ((call.getArguments().size() == 3
                         || method.equals("enumCodec") && call.getArguments().size() == 2)
                 && call.getArgument(0) instanceof ClassExpr type) {
-            var target =
-                    analyzer.index.source(analyzer.index.resolve(type.getType().asString(), source));
+            var target = analyzer.index.source(type.getType().asString(), source);
             if (!(target.declaration() instanceof EnumDeclaration)) throw new Unsupported("Expected enum class");
             return mappedEnum(
                     target,
@@ -105,8 +104,7 @@ record EnumCodecAnalyzer(Analyzer analyzer) {
     }
 
     Wire switchCodec(MethodCallExpr call, Wire inner, SourceIndex.Source context) {
-        var source = analyzer.index.source(
-                analyzer.index.resolve(call.getScope().orElseThrow().toString(), context));
+        var source = analyzer.index.source(call.getScope().orElseThrow().toString(), context);
         if (!(source.declaration() instanceof EnumDeclaration))
             throw new Unsupported("Read helper is not an enum mapping");
         var readers = source.declaration().getMethodsByName(call.getNameAsString());

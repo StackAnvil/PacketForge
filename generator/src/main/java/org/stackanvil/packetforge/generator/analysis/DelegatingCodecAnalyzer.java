@@ -51,10 +51,10 @@ record DelegatingCodecAnalyzer(Analyzer analyzer) {
         }
         var decode = methods.decoder(readBody);
         var encode = methods.encoder(methods.write());
-        var resolver = new StaticCodecResolver(analyzer);
+        var resolver = analyzer.evaluator;
         var local = List.copyOf(members);
-        Wire read = resolver.codec(new StaticCodecResolver.Value(decode, source, Map.of(), local));
-        Wire write = resolver.codec(new StaticCodecResolver.Value(encode, source, Map.of(), local));
+        Wire read = resolver.codec(new ExpressionEvaluator.Value(decode, source, Map.of(), local));
+        Wire write = resolver.codec(new ExpressionEvaluator.Value(encode, source, Map.of(), local));
         if (!read.kind().is(WireShape.Kind.MODEL) || !write.kind().is(WireShape.Kind.MODEL))
             throw new Unsupported("Forwarding codecs do not construct record layouts");
         var readModel = analyzer.models.get(read.kind().reference(WireShape.Kind.MODEL));

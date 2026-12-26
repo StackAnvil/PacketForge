@@ -55,8 +55,8 @@ final class ObjectProjection {
                     && !invocation.isThis()
                     && target.declaration() instanceof ClassOrInterfaceDeclaration clazz
                     && clazz.getExtendedTypes().size() == 1) {
-                var parent = analyzer.index.source(
-                        analyzer.index.resolve(clazz.getExtendedTypes().get(0).getNameWithScope(), target));
+                var parent =
+                        analyzer.index.source(clazz.getExtendedTypes().get(0).getNameWithScope(), target);
                 result.putAll(fields(parent, substituted(invocation.getArguments(), parameters), visited));
             } else if (statement instanceof ExpressionStmt expression
                     && expression.getExpression() instanceof AssignExpr assignment

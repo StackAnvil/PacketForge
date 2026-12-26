@@ -7,12 +7,13 @@ import com.github.javaparser.ast.body.*;
 import com.github.javaparser.ast.expr.*;
 import com.github.javaparser.ast.stmt.*;
 import java.util.*;
+import java.util.function.Supplier;
 import org.stackanvil.packetforge.generator.schema.Schema.*;
 import org.stackanvil.packetforge.generator.source.AstPattern;
 import org.stackanvil.packetforge.generator.source.SourceIndex;
 
 /** Resolves codec factories and captured constructor values without executing game code. */
-final class StaticCodecResolver {
+final class ExpressionEvaluator {
     private static final AstPattern CONTEXT_FACTORY = AstPattern.expression(
             "StreamCodec.composite(LootContextParamSets.STREAM_CODEC, $arg -> $arg.contextKeySet(), $factory)");
 
@@ -39,10 +40,15 @@ final class StaticCodecResolver {
     }
 
     private final Analyzer analyzer;
+    private final CodecResolver codecs;
+    private final ConstantEvaluator constants;
+
     private final Set<String> active = new HashSet<>();
 
-    StaticCodecResolver(Analyzer analyzer) {
+    ExpressionEvaluator(Analyzer analyzer) {
         this.analyzer = analyzer;
+        codecs = new CodecResolver(analyzer);
+        constants = new ConstantEvaluator(analyzer);
     }
 
     private Value bound(Value value) {
@@ -62,15 +68,18 @@ final class StaticCodecResolver {
         if (expression instanceof EnclosedExpr enclosed) return resolve(value.child(enclosed.getInner()));
         var local = bound(value);
         if (local != null) return resolve(local);
-        if (expression instanceof NameExpr name) return resolve(field(value, name.getNameAsString()));
+        if (expression instanceof NameExpr name) return resolveField(value, name.getNameAsString());
         if (expression instanceof ThisExpr && value.variables().containsKey("$this"))
             return value.variables().get("$this");
         if (expression instanceof FieldAccessExpr access) {
-            var source = analyzer.index.source(
-                    analyzer.index.resolve(access.getScope().toString(), value.source()));
-            return resolve(field(new Value(access, source), access.getNameAsString()));
+            var source = analyzer.index.source(access.getScope().toString(), value.source());
+            return resolveField(new Value(access, source), access.getNameAsString());
         }
         return value;
+    }
+
+    private Value resolveField(Value value, String name) {
+        return guarded("field: " + value.source().name() + "." + name, () -> resolve(field(value, name)));
     }
 
     private Value field(Value value, String name) {
@@ -82,17 +91,7 @@ final class StaticCodecResolver {
                     if (variable.getNameAsString().equals(name))
                         return value.child(variable.getInitializer()
                                 .orElseThrow(() -> new Unsupported("Uninitialized codec field: " + name)));
-        var field = value.source()
-                .declaration()
-                .getFieldByName(name)
-                .orElseThrow(() -> new Unsupported(
-                        "Missing static codec value: " + value.source().name() + "." + name));
-        var variable = field.getVariables().stream()
-                .filter(v -> v.getNameAsString().equals(name))
-                .findFirst()
-                .orElseThrow();
-        return value.child(
-                variable.getInitializer().orElseThrow(() -> new Unsupported("Uninitialized codec field: " + name)));
+        return value.child(value.source().initializer(name));
     }
 
     private Value member(Value receiver, String name) {
@@ -110,8 +109,7 @@ final class StaticCodecResolver {
                     value.source(),
                     withThis(value),
                     List.copyOf(created.getAnonymousClassBody().get()));
-        var owner =
-                analyzer.index.source(analyzer.index.resolve(created.getType().getNameWithScope(), value.source()));
+        var owner = analyzer.index.source(created.getType().getNameWithScope(), value.source());
         Map<String, Value> variables = new HashMap<>();
         variables.put("$this", value);
         bindConstructor(owner, created.getArguments().stream().map(value::child).toList(), variables, new HashSet<>());
@@ -150,8 +148,8 @@ final class StaticCodecResolver {
                     if (!(owner.declaration() instanceof ClassOrInterfaceDeclaration clazz)
                             || clazz.getExtendedTypes().size() != 1)
                         throw new Unsupported("Unknown codec superclass constructor");
-                    parent = analyzer.index.source(analyzer.index.resolve(
-                            clazz.getExtendedTypes().get(0).getNameWithScope(), owner));
+                    parent = analyzer.index.source(
+                            clazz.getExtendedTypes().get(0).getNameWithScope(), owner);
                 }
                 bindConstructor(
                         parent,
@@ -181,8 +179,7 @@ final class StaticCodecResolver {
                 && target.expression() instanceof MethodCallExpr call
                 && call.getScope().isPresent()
                 && Set.of("singletonType", "codecWithValidation").contains(call.getNameAsString())) {
-            var owner = analyzer.index.source(
-                    analyzer.index.resolve(call.getScope().get().toString(), target.source()));
+            var owner = analyzer.index.source(call.getScope().get().toString(), target.source());
             var created = invokeMethod(
                     owner,
                     call.getNameAsString(),
@@ -206,8 +203,7 @@ final class StaticCodecResolver {
         while (methods.isEmpty()
                 && methodOwner.declaration() instanceof ClassOrInterfaceDeclaration clazz
                 && clazz.getExtendedTypes().size() == 1) {
-            methodOwner = analyzer.index.source(
-                    analyzer.index.resolve(clazz.getExtendedTypes().get(0).getNameWithScope(), methodOwner));
+            methodOwner = analyzer.index.source(clazz.getExtendedTypes().get(0).getNameWithScope(), methodOwner);
             methods = methodOwner.declaration().getMethodsByName(method).stream()
                     .filter(m -> m.getParameters().isEmpty())
                     .toList();
@@ -248,8 +244,7 @@ final class StaticCodecResolver {
     Value invoke(Value function, List<Value> arguments) {
         Value target = resolve(function);
         if (target.expression() instanceof MethodReferenceExpr reference) {
-            var source = analyzer.index.source(
-                    analyzer.index.resolve(reference.getScope().toString(), target.source()));
+            var source = analyzer.index.source(reference.getScope().toString(), target.source());
             return invokeMethod(source, reference.getIdentifier(), arguments);
         }
         if (target.expression() instanceof LambdaExpr lambda) {
@@ -263,36 +258,39 @@ final class StaticCodecResolver {
         throw new Unsupported("Not a static codec function: " + target.expression());
     }
 
-    Wire factory(MethodCallExpr call, SourceIndex.Source source) {
-        var owner = analyzer.index.source(
-                analyzer.index.resolve(call.getScope().orElseThrow().toString(), source));
-        var candidates = owner.declaration().getMethodsByName(call.getNameAsString()).stream()
-                .filter(m -> m.isStatic()
-                        && m.getTypeAsString().contains("StreamCodec")
-                        && m.getParameters().size() == call.getArguments().size())
-                .toList();
-        if (candidates.size() != 1)
-            throw new Unsupported(
-                    "No unambiguous static codec factory: " + owner.name() + "." + call.getNameAsString());
-        return codec(returned(
-                candidates.getFirst(),
-                owner,
-                Map.of(),
-                List.of(),
-                call.getArguments().stream().map(e -> new Value(e, source)).toList()));
+    Wire factory(MethodCallExpr call, Value context) {
+        var source = context.source();
+        var owner = call.getScope().isEmpty()
+                ? source
+                : analyzer.index.source(call.getScope().get().toString(), source);
+        return guarded(
+                "codec factory: " + owner.name() + "." + call,
+                () -> codec(invokeMethod(
+                        owner,
+                        call.getNameAsString(),
+                        call.getArguments().stream().map(context::child).toList())));
+    }
+
+    <T> T guarded(String id, Supplier<T> operation) {
+        if (!active.add(id)) throw new Unsupported("Recursive " + id);
+        try {
+            return operation.get();
+        } finally {
+            active.remove(id);
+        }
     }
 
     private Value invokeMethod(SourceIndex.Source source, String method, List<Value> arguments) {
         var candidates = source.declaration().getMethodsByName(method).stream()
-                .filter(m -> m.getParameters().size() == arguments.size()
+                .filter(m -> m.isStatic()
+                        && m.getParameters().size() == arguments.size()
                         && m.getBody().isPresent())
                 .toList();
         if (candidates.isEmpty()
                 && source.declaration() instanceof ClassOrInterfaceDeclaration clazz
                 && clazz.getExtendedTypes().size() == 1)
             return invokeMethod(
-                    analyzer.index.source(analyzer.index.resolve(
-                            clazz.getExtendedTypes().get(0).getNameWithScope(), source)),
+                    analyzer.index.source(clazz.getExtendedTypes().get(0).getNameWithScope(), source),
                     method,
                     arguments);
         if (candidates.size() != 1) throw new Unsupported("Ambiguous codec factory: " + source.name() + "." + method);
@@ -341,9 +339,8 @@ final class StaticCodecResolver {
                     key, identifier(target.child(call.getArgument(1))), target.child(call.getArgument(2)));
         }
         try {
-            SourceIndex.Source source = scope.isEmpty()
-                    ? target.source()
-                    : analyzer.index.source(analyzer.index.resolve(scope, target.source()));
+            SourceIndex.Source source =
+                    scope.isEmpty() ? target.source() : analyzer.index.source(scope, target.source());
             return registration(invokeMethod(
                     source,
                     call.getNameAsString(),
@@ -375,36 +372,51 @@ final class StaticCodecResolver {
         throw new Unsupported("Registry entry name is not a static identifier: " + expression);
     }
 
-    Wire codec(Value value) {
-        String token =
-                value.source().name() + ":" + value.expression() + ":" + System.identityHashCode(value.variables());
-        if (!active.add(token)) throw new Unsupported("Recursive static codec factory");
-        try {
-            return codecValue(value);
-        } finally {
-            active.remove(token);
-        }
+    String integer(Expression expression, SourceIndex.Source source) {
+        return integer(new Value(expression, source));
     }
 
-    private Wire codecValue(Value value) {
-        Expression expression = value.expression();
+    String integer(Value value) {
+        var local = bound(value);
+        if (local != null) return integer(local);
+        return guarded("integer: " + value.source().name() + "." + value.expression(), () -> constants.integer(value));
+    }
+
+    Wire recursive(Expression expression, SourceIndex.Source source, String name, Wire self) {
+        return codec(new Value(expression, source), Map.of(name, self));
+    }
+
+    Wire codec(Value value) {
+        return codec(value, Map.of());
+    }
+
+    private Wire codec(Value value, Map<String, Wire> aliases) {
+        var source = value.source();
+        var expression = AstPattern.unwrapped(value.expression());
+        if (expression != value.expression()) return codec(value.child(expression), aliases);
         if (expression instanceof NullLiteralExpr) throw new Rejected("Source codec requires a non-null payload codec");
+        if (expression instanceof NameExpr name && aliases.containsKey(name.getNameAsString()))
+            return aliases.get(name.getNameAsString());
         var local = bound(value);
         if (local != null) return codec(local);
+        if (expression instanceof ObjectCreationExpr anonymous
+                && anonymous.getAnonymousClassBody().isPresent())
+            return analyzer.buffers.read(CodecMethods.of(anonymous).bufferRead(), "input", source);
         if (expression instanceof NameExpr || expression instanceof FieldAccessExpr) {
+            var field = expression instanceof FieldAccessExpr access
+                    ? access
+                    : new FieldAccessExpr(
+                            new NameExpr(source.declaration().getNameAsString()),
+                            expression.asNameExpr().getNameAsString());
             try {
-                return analyzer.codec(expression, value.source());
-            } catch (Unsupported unresolved) {
-                Value resolved;
-                try {
-                    resolved = resolve(value);
-                } catch (Unsupported missing) {
-                    throw unresolved;
-                }
-                return codec(resolved);
+                return codecs.codecField(field, source);
+            } catch (Unsupported missing) {
+                if (value.locals().isEmpty() && value.variables().isEmpty()) throw missing;
+                return codec(resolve(value));
             }
         }
-        if (!(expression instanceof MethodCallExpr call)) return analyzer.codec(expression, value.source());
+        if (!(expression instanceof MethodCallExpr call))
+            throw new Unsupported("Unsupported stream codec: " + Analyzer.shortText(expression));
         String scope = call.getScope().map(Object::toString).orElse(""), method = call.getNameAsString();
         var context = CONTEXT_FACTORY.match(call);
         if (context.isPresent()) {
@@ -428,36 +440,28 @@ final class StaticCodecResolver {
                 return codec(invoke(
                         receiver, call.getArguments().stream().map(value::child).toList()));
         }
-        boolean buffer = scope.equals("ByteBufCodecs") || scope.equals("net.minecraft.network.codec.ByteBufCodecs");
-        if (buffer
-                || Set.of("StreamCodec", "ResourceKey").contains(scope)
-                || Set.of("map", "apply", "dispatch").contains(method)) {
-            if (buffer && !scope.equals("ByteBufCodecs")) call = call.clone().setScope(new NameExpr("ByteBufCodecs"));
-            return analyzer.codecs.codecCall(
-                    call,
-                    value.source(),
-                    new CodecRules.Scope(
-                            operand -> codec(value.child(operand)), operand -> scalar(value.child(operand))));
-        }
-        if (call.getScope().isPresent()
+        if (call.getScope().orElse(null) instanceof NameExpr variable
                 && call.getArguments().isEmpty()
-                && call.getScope().get() instanceof NameExpr variable
                 && value.variables().containsKey(variable.getNameAsString()))
             return codec(accessor(value.variables().get(variable.getNameAsString()), method));
-        try {
-            var source = scope.isEmpty()
-                    ? value.source()
-                    : analyzer.index.source(analyzer.index.resolve(scope, value.source()));
-            return codec(invokeMethod(
+        if (scope.equals("net.minecraft.network.codec.ByteBufCodecs")
+                || scope.isEmpty() && source.name().equals("net.minecraft.network.codec.ByteBufCodecs"))
+            call = call.clone().setScope(new NameExpr("ByteBufCodecs"));
+        if (call.getScope().isPresent()) {
+            var wire = codecs.codecCall(
+                    call,
                     source,
-                    method,
-                    call.getArguments().stream().map(value::child).toList()));
-        } catch (Unsupported helper) {
-            try {
-                return analyzer.codec(expression, value.source());
-            } catch (Unsupported fallback) {
-                throw new Unsupported(fallback.getMessage() + "; factory: " + helper.getMessage());
-            }
+                    new CodecRules.Scope(
+                            e -> codec(value.child(e), aliases),
+                            e -> scalar(value.child(e)),
+                            e -> integer(value.child(e))));
+            if (wire != null) return wire;
+        }
+        try {
+            return factory(call, value);
+        } catch (Unsupported problem) {
+            throw new Unsupported(
+                    "Unsupported stream codec: " + Analyzer.shortText(call) + "; factory: " + problem.getMessage());
         }
     }
 

@@ -127,10 +127,7 @@ final class QueryPayloadFallback {
                                 || !record.getMethodsByName("id").isEmpty()))
             throw new Unsupported("Discarded query value has additional serialized behavior");
         if (answer) {
-            var singleton = source.declaration()
-                    .getFieldByName("INSTANCE")
-                    .flatMap(f -> f.getVariable(0).getInitializer())
-                    .orElse(null);
+            var singleton = source.findInitializer("INSTANCE").orElse(null);
             if (!(singleton instanceof ObjectCreationExpr value)
                     || !value.getArguments().isEmpty()
                     || !analyzer.index.resolve(value.getTypeAsString(), source).equals(discardedName))

@@ -65,6 +65,10 @@ public final class SourceIndex {
         this.root = root;
     }
 
+    public Source source(String name, Source context) {
+        return source(resolve(name, context));
+    }
+
     public Source source(String name) {
         String top = name;
         Path file = root.resolve(top.replace('.', '/') + ".java");

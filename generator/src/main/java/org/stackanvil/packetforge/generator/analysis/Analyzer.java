@@ -9,7 +9,9 @@ import com.github.javaparser.ast.stmt.*;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.*;
+import org.stackanvil.packetforge.generator.schema.CodecAst;
 import org.stackanvil.packetforge.generator.schema.Schema.*;
+import org.stackanvil.packetforge.generator.schema.WireShape;
 import org.stackanvil.packetforge.generator.source.JavaAst;
 import org.stackanvil.packetforge.generator.source.SourceIndex;
 
@@ -53,16 +55,13 @@ public final class Analyzer {
         root = sources;
         CodecRules.initializeCounts(ruleCounts);
         for (var rule : ModelExtractor.Rule.values()) ruleCounts.put(rule.counter(), 0);
-        for (String rule : List.of(
-                "commands.legacy", "commands.registry", "special.command", "special.actions", "special.loginQuery"))
-            ruleCounts.put(rule, 0);
+        for (String rule : List.of("special.command", "special.actions", "special.loginQuery")) ruleCounts.put(rule, 0);
         index = new SourceIndex(sources);
         buffers = new BufferOperations(this);
         constructors = new ConstructorAnalyzer(this);
         modelResolver = new ModelResolver(this);
-        codecs = new CodecResolver(this);
+        evaluator = new ExpressionEvaluator(this);
         composites = new CompositeAnalyzer(this);
-        constants = new ConstantEvaluator(this);
     }
 
     List<Registration> analyze() throws IOException {
@@ -73,9 +72,44 @@ public final class Analyzer {
 
     final ConstructorAnalyzer constructors;
     private final ModelResolver modelResolver;
-    final CodecResolver codecs;
+    final ExpressionEvaluator evaluator;
     final CompositeAnalyzer composites;
-    private final ConstantEvaluator constants;
+
+    /** Every discriminator table uses the same lazy reference, including recursive tables. */
+    Wire dispatch(
+            String name,
+            Wire key,
+            List<DispatchCase> cases,
+            String owner,
+            String origin,
+            String registry,
+            String field,
+            Wire fallback) {
+        var reference = dispatchReference(name, key);
+        var implementation = new Wire(reference.type(), CodecAst.dispatch(key, cases, fallback), reference.kind());
+        dispatches.put(
+                name,
+                new Dispatch(name, key, List.copyOf(cases), owner, origin, implementation, registry, field, fallback));
+        return reference;
+    }
+
+    Wire dispatchReference(String name, Wire key) {
+        return new Wire(
+                "org.stackanvil.packetforge.commons.Variant<" + key.javaType().boxed() + ">",
+                CodecAst.table(name),
+                new WireShape.Reference(WireShape.Kind.DISPATCH, name));
+    }
+
+    void requireComplete(String registry, List<RegistryGap> gaps) {
+        if (gaps.isEmpty()) {
+            registryGaps.remove(registry);
+            return;
+        }
+        registryGaps.put(registry, List.copyOf(gaps));
+        var first = gaps.getFirst();
+        throw new Unsupported("Registry " + registry + " has " + gaps.size() + " unresolved payload codecs; first: "
+                + first.name() + ": " + first.reason());
+    }
 
     Model model(String name) {
         return modelResolver.model(name);
@@ -86,7 +120,7 @@ public final class Analyzer {
     }
 
     Wire codec(Expression expression, SourceIndex.Source source) {
-        return codecs.codec(expression, source);
+        return evaluator.codec(new ExpressionEvaluator.Value(expression, source));
     }
 
     Wire compositeWire(MethodCallExpr call, SourceIndex.Source source) {
@@ -94,7 +128,7 @@ public final class Analyzer {
     }
 
     String integer(Expression expression, SourceIndex.Source source) {
-        return constants.integer(expression, source);
+        return evaluator.integer(expression, source);
     }
 
     static String directField(Expression expression) {

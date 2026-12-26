@@ -10,6 +10,31 @@ public record CodecFlow(List<Step> reader, List<Step> writer) {
         writer = List.copyOf(writer);
     }
 
+    /** One source operation can have several ordered effects, or none for an uninitialized local.
+     * Keep the target language fragment together with the effects it implements. */
+    public record Instruction<T>(List<Step> effects, List<T> output) {
+        public Instruction {
+            effects = List.copyOf(effects);
+            output = List.copyOf(output);
+        }
+    }
+
+    /** Verification and emission consume the same ordered instructions. */
+    public record Program<T>(List<Instruction<T>> reader, List<Instruction<T>> writer) {
+        public Program {
+            reader = List.copyOf(reader);
+            writer = List.copyOf(writer);
+        }
+
+        public CodecFlow effects() {
+            return new CodecFlow(effects(reader), effects(writer));
+        }
+
+        private List<Step> effects(List<Instruction<T>> body) {
+            return body.stream().flatMap(i -> i.effects().stream()).toList();
+        }
+    }
+
     public record Port(String shape) {}
 
     public sealed interface Step permits Read, Write, Assign, Dispatch, Branch, Repeat, Construct {}

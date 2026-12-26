@@ -1,6 +1,5 @@
 package org.stackanvil.packetforge.generator.analysis;
 
-import com.github.javaparser.ast.body.MethodDeclaration;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -17,7 +16,6 @@ final class ImperativeContext {
     final Map<String, Wire> fields = new LinkedHashMap<>();
     final JavaFlowEmitter bindings = new JavaFlowEmitter();
     final Map<String, String> originalTypes = new LinkedHashMap<>();
-    final Map<String, MethodDeclaration> helperCode = new LinkedHashMap<>();
     final Set<String> boundedArrayCounts = new HashSet<>();
     final Map<String, String> localTypes = new HashMap<>();
     String valueName = "value";
@@ -26,10 +24,6 @@ final class ImperativeContext {
         this.analyzer = analyzer;
         this.source = source;
         this.generatedName = generatedName;
-    }
-
-    static String physical(String shape) {
-        return shape.equals("UNSIGNED_BYTE") ? "BYTE" : shape.equals("UNSIGNED_SHORT") ? "SHORT" : shape;
     }
 
     static String local(String field) {

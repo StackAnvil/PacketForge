@@ -28,7 +28,7 @@ final class ModelResolver {
         for (var parent : source.parents()) {
             if (parent.getNameAsString().equals("Packet")) return true;
             try {
-                if (isPacket(index.source(index.resolve(parent.getNameWithScope(), source)), visited)) return true;
+                if (isPacket(index.source(parent.getNameWithScope(), source), visited)) return true;
             } catch (Unsupported ignored) {
             }
         }

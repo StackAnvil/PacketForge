@@ -27,12 +27,15 @@ final class BufferOperations {
     private static final Map<String, Wire> SCALARS = new HashMap<>();
     private static final Map<String, Wire> FIELDS = new HashMap<>();
 
+    private static final Map<String, String> PHYSICAL = new HashMap<>();
+    private static final Map<String, Wire> TYPES = new HashMap<>();
+
     static {
         define("Boolean", "boolean", "BOOL");
         define("Byte", "byte", "BYTE");
-        define("UnsignedByte", "int", "UNSIGNED_BYTE", null);
+        unsigned("Byte", null);
         define("Short", "short", "SHORT");
-        define("UnsignedShort", "int", "UNSIGNED_SHORT");
+        unsigned("Short", "UNSIGNED_SHORT");
         define("Int", "int", "INT");
         define("Long", "long", "LONG");
         define("Float", "float", "FLOAT");
@@ -55,7 +58,24 @@ final class BufferOperations {
     private static void define(String operation, String type, String codec, String field) {
         Wire wire = new Wire(type, JavaAst.field(JavaAst.name("WireCodecs"), codec), codec);
         SCALARS.put(operation, wire);
+        if (operation.equalsIgnoreCase(type)) TYPES.put(type, wire);
+        else if (type.contains(".")) TYPES.put(operation, wire);
         if (field != null) FIELDS.put(field, wire);
+    }
+
+    // Unsigned reads widen the value. Their corresponding writes use the signed width.
+    private static void unsigned(String base, String field) {
+        String shape = "UNSIGNED_" + scalar(base).shape();
+        define("Unsigned" + base, "int", shape, field);
+        PHYSICAL.put(shape, scalar(base).shape());
+    }
+
+    static String physical(String shape) {
+        return PHYSICAL.getOrDefault(shape, shape);
+    }
+
+    static Wire forType(String name) {
+        return TYPES.get(name);
     }
 
     static Wire field(String name) {
@@ -79,13 +99,7 @@ final class BufferOperations {
     // A write has a leading value argument. All remaining arguments describe the wire.
     private Wire operation(String name, MethodCallExpr call, int offset, SourceIndex.Source source) {
         int count = call.getArguments().size() - offset;
-        if (count == 0) {
-            if (name.equals("ResourceKey") || name.equals("RegistryKey")) return scalar("Identifier");
-            if (name.equals("Nbt")) return NBT;
-            if (name.equals("ByteArray")) return CodecRules.bufferField("BYTE_ARRAY");
-            if (name.equals("Utf")) return string("32767");
-            return SCALARS.get(name);
-        }
+        if (count == 0) return simple(name);
         if (count == 1 && name.equals("Utf")) return string(analyzer.integer(call.getArgument(offset), source));
         if (count == 1 && offset == 0 && name.equals("ByteArray"))
             return new Wire(
@@ -93,6 +107,14 @@ final class BufferOperations {
                     CodecAst.factory("byteArray", CodecAst.number(analyzer.integer(call.getArgument(offset), source))),
                     "byteArray");
         return null;
+    }
+
+    private Wire simple(String name) {
+        if (name.equals("ResourceKey") || name.equals("RegistryKey")) return scalar("Identifier");
+        if (name.equals("Nbt")) return NBT;
+        if (name.equals("ByteArray")) return CodecRules.bufferField("BYTE_ARRAY");
+        if (name.equals("Utf")) return string("32767");
+        return SCALARS.get(name);
     }
 
     Wire directWrite(MethodCallExpr call, String buffer, ImperativeContext context, ImperativeTypes types) {
@@ -159,7 +181,7 @@ final class BufferOperations {
         if (operation.equals("ById")
                 && call.getArguments().size() == 1
                 && call.getArgument(0) instanceof FieldAccessExpr lookup) {
-            var target = index.source(index.resolve(lookup.getScope().toString(), source));
+            var target = index.source(lookup.getScope().toString(), source);
             if (!(target.declaration() instanceof EnumDeclaration))
                 throw new Unsupported("ID reader is not a declared enum map");
             var initializer = target.initializer(lookup.getNameAsString());
@@ -179,14 +201,27 @@ final class BufferOperations {
             if (enumeration.constants().isEmpty()) throw new Unsupported("readEnum target is not an enum");
             return Wires.ordinal(enumeration);
         }
-        if (operation.equals("Either") && call.getArguments().size() == 2)
-            return either(readerFunction(call.getArgument(0), source), readerFunction(call.getArgument(1), source));
-        if (Set.of("Nullable", "Optional", "List").contains(operation)
-                && call.getArguments().size() == 1) {
-            Wire inner = readerFunction(call.getArgument(0), source);
-            return container(operation.toLowerCase(Locale.ROOT), inner, "Integer.MAX_VALUE");
+        return compound(operation, call, 0, source);
+    }
+
+    // Read takes codec functions directly. Write prefixes them with the value being sent.
+    private Wire compound(String operation, MethodCallExpr call, int offset, SourceIndex.Source source) {
+        boolean writing = offset == 1;
+        int count = call.getArguments().size() - offset;
+        java.util.function.Function<Expression, Wire> resolve = e -> function(e, source, writing);
+        if (count == 2 && operation.equals("Either"))
+            return either(resolve.apply(call.getArgument(offset)), resolve.apply(call.getArgument(offset + 1)));
+        if (count == 1) {
+            var kind = switch (operation) {
+                case "Optional" -> "optional";
+                case "Nullable" -> "nullable";
+                case "Collection" -> writing ? "list" : null;
+                case "List" -> writing ? null : "list";
+                default -> null;
+            };
+            if (kind != null) return container(kind, resolve.apply(call.getArgument(offset)), "Integer.MAX_VALUE");
         }
-        throw new Unsupported("Unsupported buffer read: " + shortText(call));
+        throw new Unsupported("Unsupported buffer " + (writing ? "write: " : "read: ") + shortText(call));
     }
 
     Field field(
@@ -251,26 +286,11 @@ final class BufferOperations {
             throw new Unsupported("Writer does not serialize the matching field directly: " + shortText(call));
         String operation = call.getNameAsString().substring(5);
         Wire simple = operation(operation, call, 1, source);
-        if (simple != null) {
-            // Signed and unsigned writes have identical physical widths.
-            if (operation.equals("Byte") && read.shape().equals("UNSIGNED_BYTE")
-                    || operation.equals("Short") && read.shape().equals("UNSIGNED_SHORT")) return read;
-            return simple;
-        }
+        if (simple != null) return simple.shape().equals(PHYSICAL.get(read.shape())) ? read : simple;
         if (operation.equals("Enum")
                 && call.getArguments().size() == 1
                 && read.kind().is(WireShape.Kind.ENUM)) return read;
-        if (operation.equals("Either") && call.getArguments().size() == 3)
-            return either(writerFunction(call.getArgument(1), source), writerFunction(call.getArgument(2), source));
-        if (Set.of("Nullable", "Optional", "Collection").contains(operation)
-                && call.getArguments().size() == 2) {
-            Wire inner = writerFunction(call.getArgument(1), source);
-            return container(
-                    operation.equals("Collection") ? "list" : operation.toLowerCase(Locale.ROOT),
-                    inner,
-                    "Integer.MAX_VALUE");
-        }
-        throw new Unsupported("Unsupported buffer write: " + shortText(call));
+        return compound(operation, call, 1, source);
     }
 
     private Wire enumWriter(MethodCallExpr call, Wire read) {
@@ -300,36 +320,31 @@ final class BufferOperations {
             }
             """);
 
-    private Wire readerFunction(Expression expression, SourceIndex.Source source) {
-        var vector = READ_VECTOR.matchLambda(expression, "in");
-        if (vector.isPresent() && vector.get().resolvesTo("Vector", "net.minecraft.world.phys.Vec3", index, source))
-            return VECTOR;
-        if (expression instanceof MethodReferenceExpr reference) {
-            String owner = reference.getScope().toString(), method = reference.getIdentifier();
-            if (method.equals("new")) return modelWire(analyzer.model(index.resolve(owner, source)));
-            if (CodecMethods.buffer(owner) && method.startsWith("read"))
-                return read(new MethodCallExpr(new NameExpr("input"), method), "input", source);
+    private Wire function(Expression expression, SourceIndex.Source source, boolean writing) {
+        if (expression instanceof LambdaExpr) {
+            if (writing && WRITE_VECTOR.matchLambda(expression, "out", "pos").isPresent()) return VECTOR;
+            if (!writing
+                    && READ_VECTOR
+                            .matchLambda(expression, "in")
+                            .filter(v -> v.resolvesTo("Vector", "net.minecraft.world.phys.Vec3", index, source))
+                            .isPresent()) return VECTOR;
         }
-        return analyzer.codec(expression, source);
-    }
-
-    private Wire writerFunction(Expression expression, SourceIndex.Source source) {
-        if (WRITE_VECTOR.matchLambda(expression, "out", "pos").isPresent()) return VECTOR;
-        if (expression instanceof MethodReferenceExpr reference) {
-            String owner = reference.getScope().toString(), method = reference.getIdentifier();
-            if (method.equals("write") && !CodecMethods.buffer(owner))
+        if (expression instanceof MethodReferenceExpr ref) {
+            String owner = ref.getScope().toString(), method = ref.getIdentifier();
+            if (method.equals(writing ? "write" : "new") && !CodecMethods.buffer(owner))
                 return modelWire(analyzer.model(index.resolve(owner, source)));
-            if (CodecMethods.buffer(owner) && method.startsWith("write")) {
-                String operation = method.substring(5);
-                if (SCALARS.containsKey(operation)) return scalar(operation);
-                if (operation.equals("Utf")) return string("32767");
+            String prefix = writing ? "write" : "read";
+            if (CodecMethods.buffer(owner) && method.startsWith(prefix)) {
+                var wire = simple(method.substring(prefix.length()));
+                if (wire != null) return wire;
+                throw new Unsupported("Unknown buffer operation: " + method);
             }
         }
         return analyzer.codec(expression, source);
     }
 
     private Wire namedEnum(MethodCallExpr call, FieldAccessExpr field, String buffer, SourceIndex.Source source) {
-        var enumeration = index.source(index.resolve(field.getScope().toString(), source));
+        var enumeration = index.source(field.getScope().toString(), source);
         Wire underlying = read(call.getArgument(0), buffer, source);
         if (!underlying.shape().equals("UTF8") || !(enumeration.declaration() instanceof EnumDeclaration entries))
             throw new Unsupported("Named enum reader does not use a string codec");

@@ -5,7 +5,6 @@ import static org.junit.jupiter.api.Assertions.*;
 import io.netty.buffer.Unpooled;
 import java.util.List;
 import java.util.Map;
-import net.kyori.adventure.key.Key;
 import org.junit.jupiter.api.Test;
 
 class CommandTreeCodecsTest {
@@ -15,20 +14,26 @@ class CommandTreeCodecsTest {
         }
     }
 
+    private PacketCodec<CommandNode<ArgumentValue, Integer>> codec(int id) {
+        var arguments = WireCodecs.dispatch(
+                WireCodecs.VAR_INT,
+                Map.of(id, WireCodecs.mapped(WireCodecs.INT, ArgumentValue::new, ArgumentValue::value)));
+        return CommandTreeCodecs.node(arguments, WireCodecs.VAR_INT);
+    }
+
     @Test
     void nodesRetainFlagsReferencesAndTypedPayloads() {
-        var codec = CommandTreeCodecs.node(
-                Map.of(123, WireCodecs.mapped(WireCodecs.INT, ArgumentValue::new, ArgumentValue::value)));
+        var codec = codec(123);
         for (var node : List.of(
-                new CommandNode<ArgumentValue, Key>(0, new int[] {1, 2}, 0, null),
-                new CommandNode<ArgumentValue, Key>(
-                        13, new int[0], 123, new CommandNode.Literal<ArgumentValue, Key>("café")),
-                new CommandNode<ArgumentValue, Key>(
+                new CommandNode<ArgumentValue, Integer>(0, new int[] {1, 2}, 0, null),
+                new CommandNode<ArgumentValue, Integer>(
+                        13, new int[0], 123, new CommandNode.Literal<ArgumentValue, Integer>("café")),
+                new CommandNode<ArgumentValue, Integer>(
                         50,
                         new int[] {0},
                         0,
-                        new CommandNode.Argument<ArgumentValue, Key>(
-                                "argument", new ArgumentValue(Integer.MIN_VALUE), Key.key("minecraft:ask_server"))))) {
+                        new CommandNode.Argument<ArgumentValue, Integer>(
+                                "argument", new ArgumentValue(Integer.MIN_VALUE), 4)))) {
             var buffer = Unpooled.buffer();
             try {
                 codec.encode(buffer, node);
@@ -46,8 +51,7 @@ class CommandTreeCodecsTest {
 
     @Test
     void rejectsAnArgumentDecodedByTheWrongSchema() {
-        var codec = CommandTreeCodecs.node(
-                Map.of(1, WireCodecs.mapped(WireCodecs.INT, ArgumentValue::new, ArgumentValue::value)));
+        var codec = codec(1);
         var input = Unpooled.wrappedBuffer(new byte[] {2, 0, 1, 'x', 1, 0, 0, 0, 0});
         try {
             assertThrows(IllegalArgumentException.class, () -> codec.decode(input));
@@ -57,44 +61,35 @@ class CommandTreeCodecsTest {
     }
 
     @Test
-    void unknownArgumentIdsStopBeforeSuggestionsAndNormalizeToAnAbsentStub() {
-        var codec = CommandTreeCodecs.node(Map.of());
-        var input = Unpooled.buffer();
-        var output = Unpooled.buffer();
+    void unknownArgumentIdsFailBeforeReadingSuggestions() {
+        var input = Unpooled.wrappedBuffer(new byte[] {18, 0, 1, 'x', 9, 99});
         try {
-            input.writeByte(18).writeByte(0);
-            WireCodecs.STRING.encode(input, "unknown");
-            WireCodecs.VAR_INT.encode(input, 123);
-            input.writeByte(99);
-            var node = codec.decode(input);
-            assertNull(node.stub());
+            var codec = codec(123);
+            assertThrows(IllegalArgumentException.class, () -> codec.decode(input));
             assertEquals(99, input.readUnsignedByte());
-            codec.encode(output, node);
-            assertArrayEquals(new byte[] {18, 0}, new byte[] {output.readByte(), output.readByte()});
-            assertFalse(output.isReadable());
         } finally {
             input.release();
-            output.release();
         }
     }
 
     @Test
     void validatesChildAndRedirectGraphsSeparatelyAndIgnoresReferencesOutsideTheNodeSet() {
         CommandTreeCodecs.validate(List.of(
-                new CommandNode<ArgumentValue, Key>(0, new int[] {1, 1}, 0, null),
-                new CommandNode<ArgumentValue, Key>(8, new int[] {-1, 9}, 0, null)));
+                new CommandNode<ArgumentValue, Integer>(0, new int[] {1, 1}, 0, null),
+                new CommandNode<ArgumentValue, Integer>(8, new int[] {-1, 9}, 0, null)));
         assertThrows(
                 IllegalStateException.class,
                 () -> CommandTreeCodecs.validate(
-                        List.of(new CommandNode<ArgumentValue, Key>(0, new int[] {0}, 0, null))));
+                        List.of(new CommandNode<ArgumentValue, Integer>(0, new int[] {0}, 0, null))));
         assertThrows(
                 IllegalStateException.class,
-                () -> CommandTreeCodecs.validate(List.of(new CommandNode<ArgumentValue, Key>(8, new int[0], 0, null))));
+                () -> CommandTreeCodecs.validate(
+                        List.of(new CommandNode<ArgumentValue, Integer>(8, new int[0], 0, null))));
         assertThrows(
                 IllegalStateException.class,
                 () -> CommandTreeCodecs.validate(List.of(
-                        new CommandNode<ArgumentValue, Key>(0, new int[] {1}, 0, null),
-                        new CommandNode<ArgumentValue, Key>(0, new int[] {0}, 0, null))));
+                        new CommandNode<ArgumentValue, Integer>(0, new int[] {1}, 0, null),
+                        new CommandNode<ArgumentValue, Integer>(0, new int[] {0}, 0, null))));
         CommandTreeCodecs.validate(List.of());
     }
 }

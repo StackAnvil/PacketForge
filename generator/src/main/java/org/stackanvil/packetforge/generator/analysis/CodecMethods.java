@@ -59,7 +59,7 @@ record CodecMethods(BlockStmt read, BlockStmt write, String input, String output
         return Set.of("ByteBuf", "FriendlyByteBuf", "RegistryFriendlyByteBuf").contains(name);
     }
 
-    private static CallableDeclaration<?> bufferMethod(SourceIndex.Source source, String name, int maxParameters) {
+    static CallableDeclaration<?> bufferMethod(SourceIndex.Source source, String name, int maxParameters) {
         List<? extends CallableDeclaration<?>> methods = name.equals("new")
                 ? source.declaration().getConstructors()
                 : source.declaration().getMethodsByName(name);
@@ -91,7 +91,7 @@ record CodecMethods(BlockStmt read, BlockStmt write, String input, String output
         return pair(operation(codec, "decode", 1), operation(codec, "encode", 2));
     }
 
-    private static MethodDeclaration operation(ObjectCreationExpr codec, String name, int arity) {
+    static MethodDeclaration operation(ObjectCreationExpr codec, String name, int arity) {
         var matches =
                 codec.getAnonymousClassBody().orElseThrow(() -> new Unsupported("Expected anonymous codec")).stream()
                         .filter(MethodDeclaration.class::isInstance)

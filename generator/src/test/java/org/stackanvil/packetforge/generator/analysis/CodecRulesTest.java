@@ -36,8 +36,29 @@ class CodecRulesTest {
                 StaticJavaParser.parseExpression(expression).asMethodCallExpr(),
                 fixture.analyzer(),
                 fixture.source(),
-                new CodecRules.Scope(e -> fixture.analyzer().codec(e, fixture.source()), e -> e));
+                new CodecRules.Scope(
+                        e -> fixture.analyzer().codec(e, fixture.source()),
+                        e -> e,
+                        e -> fixture.analyzer().integer(e, fixture.source())));
         return result instanceof Match.Absent ? Optional.empty() : Optional.of(result.require());
+    }
+
+    @Test
+    void evaluatesLimitsInTheirDeclaringScopeAndRejectsCycles() throws Exception {
+        var fixture = fixture();
+        Files.writeString(temporary.resolve("fixture/Factory.java"), """
+                package fixture;
+                class Factory {
+                    static final int LIMIT = 7;
+                    static final int LOOP = LOOP + 1;
+                    static Object text(int n) { return ByteBufCodecs.stringUtf8(n + LIMIT); }
+                }
+                """);
+        var wire = fixture.analyzer().codec(StaticJavaParser.parseExpression("Factory.text(LIMIT)"), fixture.source());
+        assertEquals(StaticJavaParser.parseExpression("WireCodecs.string(19)"), wire.codec());
+        assertThrows(
+                Unsupported.class,
+                () -> fixture.analyzer().integer(StaticJavaParser.parseExpression("Factory.LOOP"), fixture.source()));
     }
 
     @Test
@@ -102,13 +123,13 @@ class CodecRulesTest {
     @Test
     void resolvesScalarAndCodecOperandsInTheSameFactoryScope() throws Exception {
         var f = fixture();
-        var resolver = new StaticCodecResolver(f.analyzer());
+        var resolver = f.analyzer().evaluator;
         var bindings = java.util.Map.of(
                 "domain",
-                        new StaticCodecResolver.Value(
+                        new ExpressionEvaluator.Value(
                                 StaticJavaParser.parseExpression("DamagePredicate.CODEC"), f.source()),
-                "limit", new StaticCodecResolver.Value(StaticJavaParser.parseExpression("12"), f.source()));
-        var factory = new StaticCodecResolver.Value(
+                "limit", new ExpressionEvaluator.Value(StaticJavaParser.parseExpression("12"), f.source()));
+        var factory = new ExpressionEvaluator.Value(
                 StaticJavaParser.parseExpression("ByteBufCodecs.fromCodec(domain).apply(ByteBufCodecs.list(limit))"),
                 f.source(),
                 bindings,

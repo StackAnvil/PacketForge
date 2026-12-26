@@ -115,13 +115,7 @@ final class PayloadApi {
         if (dispatches.isEmpty()) return wire;
         var javaType = wire.javaType().ast();
         var candidates = javaType.findAll(ClassOrInterfaceType.class).stream()
-                .filter(t -> !t.getNameAsString().equals("CommandNode")
-                        || t.getTypeArguments().isEmpty())
-                .filter(t -> Set.of(
-                                COMMONS + "Variant",
-                                COMMONS + "MetadataEntry",
-                                COMMONS + "CommandNode",
-                                COMMONS + "ActionEntry")
+                .filter(t -> Set.of(COMMONS + "Variant", COMMONS + "MetadataEntry", COMMONS + "ActionEntry")
                         .contains(t.getNameWithScope()))
                 .toList();
         if (candidates.size() != dispatches.size())
@@ -132,7 +126,6 @@ final class PayloadApi {
             String replacement = switch (candidate.getNameAsString()) {
                 case "Variant" -> payload;
                 case "MetadataEntry" -> COMMONS + "MetadataEntry<" + payload + ">";
-                case "CommandNode" -> COMMONS + "CommandNode<" + payload + ", net.kyori.adventure.key.Key>";
                 case "ActionEntry" ->
                     COMMONS + "ActionEntry<" + tables.get(table).key().type() + ", " + payload + ">";
                 default -> throw new AssertionError(candidate);

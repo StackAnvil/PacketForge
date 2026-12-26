@@ -9,6 +9,7 @@ import com.github.javaparser.ast.body.EnumDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.expr.*;
+import com.github.javaparser.ast.stmt.Statement;
 import com.github.javaparser.ast.visitor.ModifierVisitor;
 import com.github.javaparser.ast.visitor.Visitable;
 import java.util.HashSet;
@@ -44,170 +45,122 @@ final class MinecraftJavaAdapter extends ModifierVisitor<Void> {
         this.encode = encode;
     }
 
-    @Override
-    public Visitable visit(MethodCallExpr call, Void ignored) {
-        MethodCallExpr original = call.clone();
-        String scope = original.getScope().map(Object::toString).orElse("");
-        String method = original.getNameAsString();
-        if (scope.equals(buffer)) return bufferCall(call, original, method);
-        Expression rewritten = wireOperation(call, original, scope, method);
-        if (rewritten == null) rewritten = dataStructureCall(call, original, scope, method);
-        if (rewritten == null) rewritten = accessorCall(call, method);
-        if (rewritten == null) rewritten = helperCall(call, original, scope, method);
-        return rewritten;
+    void prepare(Statement statement) {
+        statement.accept(this, null);
+        String target = encode ? "output" : "input";
+        if (!buffer.equals(target))
+            statement
+                    .findAll(NameExpr.class, n -> n.getNameAsString().equals(buffer))
+                    .forEach(n -> n.setName(target));
     }
 
-    private Expression bufferCall(MethodCallExpr call, MethodCallExpr original, String method) {
-        if (method.equals("readBytes") && !encode && call.getArguments().size() == 1) {
-            context.bindings.operations.add("FIXED_BYTES");
-            return JavaAst.staticCall("WireCodecs", "readFixedInto", JavaAst.name(buffer), call.getArgument(0));
+    private Expression lower(Expression expression) {
+        return (Expression) expression.accept(this, null);
+    }
+
+    private Expression[] arguments(MethodCallExpr call) {
+        return call.getArguments().stream().map(this::lower).toArray(Expression[]::new);
+    }
+
+    @Override
+    public Visitable visit(MethodCallExpr call, Void ignored) {
+        String scope = call.getScope().map(Object::toString).orElse("");
+        String method = call.getNameAsString();
+        int n = call.getArguments().size();
+        if (scope.equals(buffer)) return bufferCall(call, method);
+        if (n > 0 && AstPattern.named(call.getArgument(0), buffer)) {
+            if (method.equals(encode ? "encode" : "decode") && n == (encode ? 2 : 1))
+                return transfer(
+                        analyzer.codec(
+                                call.getScope().orElseThrow(() -> new Unsupported("Missing codec receiver")), source),
+                        call);
+            if (Set.of("VarInt", "VarLong").contains(scope)
+                    && method.equals(encode ? "write" : "read")
+                    && n == (encode ? 2 : 1)) return primitive(BufferOperations.scalar(scope), call, 1);
+            if (scope.equals("VecDelta") && n == 2 && method.equals(encode ? "write" : "read")) {
+                new MovementDeltaAnalyzer(analyzer).value();
+                return context.bindings.movement(buffer, encode, lower(call.getArgument(1)));
+            }
         }
-        if (method.equals("writeBytes") && encode && call.getArguments().size() == 1) {
+        if (encode && scope.equals(context.valueName) && n == 0 && context.fields.containsKey(method))
+            return JavaAst.call(JavaAst.name("value"), method);
+        if (scope.equals("Lists") && AstPattern.calls(call, "newArrayList", 0))
+            return JavaAst.object("java.util.ArrayList<>");
+        if (scope.equals("Pair") && AstPattern.calls(call, "of", 2))
+            return JavaAst.object("org.stackanvil.packetforge.commons.Pair<>", arguments(call));
+        if (Set.of("Optional", "List", "Set", "Map").contains(scope)
+                && Set.of("of", "empty", "ofNullable", "copyOf").contains(method))
+            return JavaAst.call(new NameExpr("java.util." + scope), method, arguments(call));
+        if (Set.of("Mth", "Math").contains(scope)
+                && Set.of("clamp", "abs", "min", "max").contains(method))
+            return JavaAst.call(JavaAst.name("Math"), method, arguments(call));
+        Expression specialized = switch (method) {
+            case "get" -> enumValues(call);
+            case "map" -> optionalProjection(call);
+            case "ifPresent" -> optionalWriter(call);
+            case "byId", "getId" -> blockState(call, scope, method);
+            case "ordinal" -> ordinal(call);
+            default -> null;
+        };
+        if (specialized != null) return specialized;
+        var accessor = accessorCall(call, method);
+        return accessor != null ? accessor : helperCall(call, scope, method);
+    }
+
+    private Expression bufferCall(MethodCallExpr call, String method) {
+        if (AstPattern.calls(call, encode ? "writeBytes" : "readBytes", 1)) {
             context.bindings.operations.add("FIXED_BYTES");
-            Expression value = (Expression) call.getArgument(0).accept(this, null);
-            Expression length = JavaAst.field(JavaAst.enclosed(value), "length");
+            if (!encode)
+                return JavaAst.staticCall("WireCodecs", "readFixedInto", JavaAst.name(buffer), call.getArgument(0));
+            var value = lower(call.getArgument(0));
+            var length = JavaAst.field(JavaAst.enclosed(value), "length");
             return JavaAst.call(
                     JavaAst.staticCall("WireCodecs", "fixedBytes", length), "encode", JavaAst.name(buffer), value);
         }
-        if (!encode && method.startsWith("read")) return bufferRead(original);
-        if (encode && method.startsWith("write") && !call.getArguments().isEmpty()) return bufferWrite(call, original);
-        throw new Unsupported("Unsupported imperative buffer operation: " + original);
+        if (!encode && method.startsWith("read"))
+            return primitive(analyzer.buffers.read(call, buffer, source), call, 0);
+        if (encode && method.startsWith("write") && !call.getArguments().isEmpty())
+            return primitive(analyzer.buffers.directWrite(call, buffer, context, types), call, 0);
+        throw new Unsupported("Unsupported imperative buffer operation: " + call);
     }
 
-    private Expression bufferRead(MethodCallExpr original) {
-        Wire wire = analyzer.buffers.read(original, buffer, source);
-        return new JavaFlowEmitter.Binding(wire).decoded(decode(wire));
-    }
-
-    private Expression bufferWrite(MethodCallExpr call, MethodCallExpr original) {
-        Wire wire = analyzer.buffers.directWrite(original, buffer, context, types);
-        Expression argument = (Expression) call.getArgument(0).accept(this, null);
-        return encode(wire, new JavaFlowEmitter.Binding(wire).coerce(argument));
-    }
-
-    private Expression wireOperation(MethodCallExpr call, MethodCallExpr original, String scope, String method) {
-        Expression movement = movementDelta(original, scope, method);
-        if (movement != null) return movement;
-        Expression blockState = blockState(original, scope, method);
-        if (blockState != null) return blockState;
-        Expression varInt = varInt(original, scope);
-        if (varInt != null) return varInt;
-        if (scope.equals(context.valueName)
-                && encode
-                && call.getArguments().isEmpty()
-                && context.fields.containsKey(method)) {
-            call.setScope(new NameExpr("value"));
-            return call;
+    private Expression blockState(MethodCallExpr call, String scope, String method) {
+        if (call.getArguments().size() != 1) return null;
+        if (method.equals("byId")) {
+            if (!(call.getScope().orElse(null) instanceof FieldAccessExpr registry)
+                    || !registry.getNameAsString().equals("BLOCK_STATE_REGISTRY")) return null;
+            scope = registry.getScope().toString();
         }
-        if (AstPattern.calls(original, encode ? "encode" : "decode", encode ? 2 : 1)
-                && AstPattern.named(original.getArgument(0), buffer)) {
-            var wire = analyzer.codec(
-                    original.getScope().orElseThrow(() -> new Unsupported("Incomplete serialization declaration")),
-                    source);
-            return transfer(wire, call);
-        }
-        return enumOrdinal(call, original, method);
-    }
-
-    private Expression movementDelta(MethodCallExpr original, String scope, String method) {
-        if (!scope.equals("VecDelta")
-                || !Set.of("read", "write").contains(method)
-                || original.getArguments().size() != 2
-                || !AstPattern.named(original.getArgument(0), buffer)) return null;
-        new MovementDeltaAnalyzer(analyzer).value();
-        if (!method.equals(encode ? "write" : "read"))
-            throw new Unsupported("Movement-delta helper used in the wrong direction");
-        Expression argument = (Expression) original.getArgument(1).accept(this, null);
-        return context.bindings.movement(buffer, encode, argument);
-    }
-
-    private Expression blockState(MethodCallExpr original, String scope, String method) {
-        if (method.equals("byId")
-                && original.getArguments().size() == 1
-                && original.getScope().orElse(null) instanceof FieldAccessExpr registry
-                && registry.getNameAsString().equals("BLOCK_STATE_REGISTRY")
-                && analyzer.index
-                        .resolve(registry.getScope().toString(), source)
-                        .equals("net.minecraft.world.level.block.Block")) {
-            context.bindings.operations.add("REGISTRY_BLOCK_STATE");
-            return (Expression) original.getArgument(0).accept(this, null);
-        }
-        if (method.equals("getId")
-                && original.getArguments().size() == 1
-                && analyzer.index.resolve(scope, source).equals("net.minecraft.world.level.block.Block")) {
-            context.bindings.operations.add("REGISTRY_BLOCK_STATE");
-            return (Expression) original.getArgument(0).accept(this, null);
-        }
-        return null;
+        if (!analyzer.index.resolve(scope, source).equals("net.minecraft.world.level.block.Block")) return null;
+        context.bindings.operations.add("REGISTRY_BLOCK_STATE");
+        return lower(call.getArgument(0));
     }
 
     private Expression transfer(Wire wire, MethodCallExpr call) {
-        return encode ? encode(wire, (Expression) call.getArgument(1).accept(this, null)) : decode(wire);
+        return encode ? encode(wire, lower(call.getArgument(1))) : decode(wire);
     }
 
-    private Expression varInt(MethodCallExpr original, String scope) {
-        if (!Set.of("VarInt", "VarLong").contains(scope)
-                || !AstPattern.calls(original, encode ? "write" : "read", encode ? 2 : 1)
-                || !AstPattern.named(original.getArgument(0), buffer)) return null;
-        Wire wire = BufferOperations.scalar(scope);
+    private Expression primitive(Wire wire, MethodCallExpr call, int index) {
         var binding = new JavaFlowEmitter.Binding(wire);
-        return encode
-                ? encode(wire, binding.coerce((Expression)
-                        original.getArgument(1).accept(this, null)))
-                : binding.decoded(decode(wire));
+        return encode ? encode(wire, binding.coerce(lower(call.getArgument(index)))) : binding.decoded(decode(wire));
     }
 
-    private Expression enumOrdinal(MethodCallExpr call, MethodCallExpr original, String method) {
-        if (!method.equals("ordinal")
-                || !call.getArguments().isEmpty()
-                || original.getScope().isEmpty()) return null;
-        String type = types.expressionType(original.getScope().get());
-        Wire wire = type == null ? types.fieldWire(original.getScope().get()) : types.valueType(type);
+    private Expression ordinal(MethodCallExpr call) {
+        if (!call.getArguments().isEmpty() || call.getScope().isEmpty()) return null;
+        var receiver = call.getScope().get();
+        String type = types.expressionType(receiver);
+        Wire wire = type == null ? types.fieldWire(receiver) : types.valueType(type);
         if (!wire.kind().is(WireShape.Kind.ENUM)) throw new Unsupported("Ordinal receiver is not an enum");
-        call.setScope((Expression) call.getScope().orElseThrow().accept(this, null));
-        return call;
+        return JavaAst.call(lower(receiver), "ordinal");
     }
 
-    private Expression dataStructureCall(MethodCallExpr call, MethodCallExpr original, String scope, String method) {
-        Expression value = collectionAndPair(call, original, scope, method);
-        if (value != null) return value;
-        value = enumValues(original, method);
-        if (value != null) return value;
-        value = optionalProjection(call, original, method);
-        if (value != null) return value;
-        value = optionalWriter(call, original, method);
-        if (value != null) return value;
-        value = staticFactory(call, original, scope, method);
-        if (value != null) return value;
-        return math(call, original, scope, method);
-    }
-
-    private Expression collectionAndPair(MethodCallExpr call, MethodCallExpr original, String scope, String method) {
-        if (scope.equals("Lists")
-                && method.equals("newArrayList")
-                && original.getArguments().isEmpty()) return JavaAst.object("java.util.ArrayList<>");
-        if (scope.equals("Pair")
-                && method.equals("of")
-                && original.getArguments().size() == 2) {
-            Expression a = (Expression) original.getArgument(0).accept(this, null),
-                    b = (Expression) original.getArgument(1).accept(this, null);
-            return JavaAst.object("org.stackanvil.packetforge.commons.Pair<>", a, b);
-        }
-        return null;
-    }
-
-    private Expression enumValues(MethodCallExpr original, String method) {
-        if (!method.equals("get")
-                || original.getArguments().size() != 1
+    private Expression enumValues(MethodCallExpr original) {
+        if (original.getArguments().size() != 1
                 || !(original.getScope().orElse(null) instanceof FieldAccessExpr values)
                 || !values.getNameAsString().equals("VALUES")) return null;
-        var owner =
-                analyzer.index.source(analyzer.index.resolve(values.getScope().toString(), source));
+        var owner = analyzer.index.source(values.getScope().toString(), source);
         if (!(owner.declaration() instanceof EnumDeclaration)) throw new Unsupported("Indexed values are not an enum");
-        var initializer = owner.declaration()
-                .getFieldByName("VALUES")
-                .flatMap(f -> f.getVariable(0).getInitializer())
-                .orElseThrow(() -> new Unsupported("Enum has no values list"));
+        var initializer = owner.findInitializer("VALUES").orElseThrow(() -> new Unsupported("Enum has no values list"));
         if (!initializer.toString().equals("List.of(values())"))
             throw new Unsupported("Enum values list changes its order");
         Expression valuesMethod =
@@ -216,12 +169,10 @@ final class MinecraftJavaAdapter extends ModifierVisitor<Void> {
                 valuesMethod, (Expression) original.getArgument(0).accept(this, null));
     }
 
-    private Expression optionalProjection(MethodCallExpr call, MethodCallExpr original, String method) {
-        if (!method.equals("map")
-                || call.getArguments().size() != 1
-                || !(original.getArgument(0) instanceof MethodReferenceExpr)) return null;
-        Field projected = types.optionalMapping(original);
-        call.setScope((Expression) original.getScope().orElseThrow().accept(this, null));
+    private Expression optionalProjection(MethodCallExpr call) {
+        if (call.getArguments().size() != 1 || !(call.getArgument(0) instanceof MethodReferenceExpr)) return null;
+        Field projected = types.optionalMapping(call);
+        call.setScope((Expression) call.getScope().orElseThrow().accept(this, null));
         call.setArgument(
                 0,
                 JavaAst.lambda(
@@ -230,14 +181,13 @@ final class MinecraftJavaAdapter extends ModifierVisitor<Void> {
         return call;
     }
 
-    private Expression optionalWriter(MethodCallExpr call, MethodCallExpr original, String method) {
-        if (!method.equals("ifPresent")
-                || call.getArguments().size() != 1
-                || !(original.getArgument(0) instanceof MethodReferenceExpr reference)
+    private Expression optionalWriter(MethodCallExpr call) {
+        if (call.getArguments().size() != 1
+                || !(call.getArgument(0) instanceof MethodReferenceExpr reference)
                 || !AstPattern.named(reference.getScope(), buffer)
                 || !reference.getIdentifier().startsWith("write")
                 || !encode
-                || !(original.getScope().orElse(null) instanceof MethodCallExpr mapped)) return null;
+                || !(call.getScope().orElse(null) instanceof MethodCallExpr mapped)) return null;
         Field projected = types.optionalMapping(mapped);
         Wire wire = analyzer.buffers.read(
                 new MethodCallExpr(
@@ -246,29 +196,11 @@ final class MinecraftJavaAdapter extends ModifierVisitor<Void> {
                 source);
         if (!wire.type().equals(projected.read().type()))
             throw new Unsupported("Optional projection writer changes its value type");
-        call.setScope((Expression) original.getScope().get().accept(this, null));
+        call.setScope((Expression) call.getScope().get().accept(this, null));
         call.setArgument(
                 0,
                 JavaAst.lambda(
                         "$packetforge_optional_value", encode(wire, JavaAst.name("$packetforge_optional_value"))));
-        return call;
-    }
-
-    private Expression staticFactory(MethodCallExpr call, MethodCallExpr original, String scope, String method) {
-        if (!Set.of("Optional", "List", "Set", "Map").contains(scope)
-                || !Set.of("of", "empty", "ofNullable", "copyOf").contains(method)) return null;
-        call.setScope(new NameExpr("java.util." + scope));
-        for (int i = 0; i < call.getArguments().size(); i++)
-            call.setArgument(i, (Expression) call.getArgument(i).accept(this, null));
-        return call;
-    }
-
-    private Expression math(MethodCallExpr call, MethodCallExpr original, String scope, String method) {
-        if (!(scope.equals("Mth") || scope.equals("Math"))
-                || !Set.of("clamp", "abs", "min", "max").contains(method)) return null;
-        call.setScope(new NameExpr("Math"));
-        for (int i = 0; i < call.getArguments().size(); i++)
-            call.setArgument(i, (Expression) call.getArgument(i).accept(this, null));
         return call;
     }
 
@@ -301,38 +233,34 @@ final class MinecraftJavaAdapter extends ModifierVisitor<Void> {
             default -> null;
         };
         if (target == null) return null;
-        call.setName(target);
-        call.setScope((Expression) receiver.accept(this, null));
-        for (int i = 0; i < call.getArguments().size(); i++)
-            call.setArgument(i, (Expression) call.getArgument(i).accept(this, null));
-        return call;
+        return JavaAst.call(lower(receiver), target, arguments(call));
     }
 
-    private Expression helperCall(MethodCallExpr call, MethodCallExpr original, String scope, String method) {
+    private Expression helperCall(MethodCallExpr call, String scope, String method) {
         SourceIndex.Source target = types.helperOwner(scope, method);
         var candidates = target.declaration().getMethodsByName(method).stream()
                 .filter(m -> m.isStatic()
-                        && m.getParameters().size() == original.getArguments().size())
+                        && m.getParameters().size() == call.getArguments().size())
                 .toList();
-        if (candidates.size() != 1) throw new Unsupported("Ambiguous imperative helper: " + original);
+        if (candidates.size() != 1) throw new Unsupported("Ambiguous imperative helper: " + call);
         var helper = candidates.getFirst();
         if (helper.getParameters().size() == (encode ? 2 : 1)
                 && buffer(helper.getParameter(0).getTypeAsString())
-                && AstPattern.named(original.getArgument(0), buffer)) {
+                && AstPattern.named(call.getArgument(0), buffer)) {
             String type = encode ? helper.getParameter(1).getTypeAsString() : helper.getTypeAsString();
             if (analyzer.index.resolve(type, target).equals(target.name()))
-                return transfer(modelWire(analyzer.model(target.name())), original);
+                return transfer(modelWire(analyzer.model(target.name())), call);
         }
         String key = target.name() + ":" + method;
         String generated = "$helper_" + Integer.toUnsignedString(key.hashCode()) + "_" + method;
-        if (!context.helperCode.containsKey(key)) {
+        if (!context.bindings.helpers.containsKey(generated)) {
             if ((!helper.getType().isPrimitiveType() && !helper.getType().isVoidType())
                     || helper.getParameters().stream()
                             .anyMatch(p -> !p.getType().isPrimitiveType() && !buffer(p.getTypeAsString())))
                 throw new Unsupported("Imperative helper has domain object parameters");
             MethodDeclaration lowered = helper.clone();
             // Register before visiting recursive calls.
-            context.helperCode.put(key, lowered);
+            context.bindings.helpers.put(generated, lowered);
             lowered.setName(generated).setPublic(false).setPrivate(true).setProtected(false);
             String helperBuffer = "$noBuffer";
             for (var parameter : lowered.getParameters())
@@ -346,9 +274,7 @@ final class MinecraftJavaAdapter extends ModifierVisitor<Void> {
                     .orElseThrow(() -> new Unsupported("Incomplete serialization declaration"))
                     .accept(new MinecraftJavaAdapter(context, types, helperBuffer, encode), null);
         }
-        NodeList<Expression> values = new NodeList<>();
-        for (Expression argument : original.getArguments()) values.add((Expression) argument.accept(this, null));
-        return new MethodCallExpr(null, generated, values);
+        return new MethodCallExpr(null, generated, new NodeList<>(arguments(call)));
     }
 
     private Expression decode(Wire wire) {
@@ -361,50 +287,35 @@ final class MinecraftJavaAdapter extends ModifierVisitor<Void> {
 
     @Override
     public Visitable visit(FieldAccessExpr field, Void ignored) {
-        FieldAccessExpr original = field.clone();
         if (Set.of("Integer", "Long", "Float", "Double")
-                        .contains(original.getScope().toString())
-                && Set.of("MIN_VALUE", "MAX_VALUE").contains(original.getNameAsString())) return field;
-        if (original.getNameAsString().equals("length")) {
+                        .contains(field.getScope().toString())
+                && Set.of("MIN_VALUE", "MAX_VALUE").contains(field.getNameAsString())) return field;
+        if (field.getNameAsString().equals("length")) {
             field.setScope((Expression) field.getScope().accept(this, null));
             return field;
         }
-        if (original.getScope() instanceof ThisExpr || AstPattern.named(original.getScope(), context.valueName)) {
-            if (!context.fields.containsKey(original.getNameAsString()))
-                throw new Unsupported("Unknown imperative field: " + original);
+        if (field.getScope() instanceof ThisExpr || AstPattern.named(field.getScope(), context.valueName)) {
+            if (!context.fields.containsKey(field.getNameAsString()))
+                throw new Unsupported("Unknown imperative field: " + field);
             return encode
-                    ? JavaAst.call(JavaAst.name("value"), original.getNameAsString())
-                    : new NameExpr(ImperativeContext.local(original.getNameAsString()));
+                    ? JavaAst.call(JavaAst.name("value"), field.getNameAsString())
+                    : new NameExpr(ImperativeContext.local(field.getNameAsString()));
         }
-        Expression constant = qualifiedConstant(original);
-        if (constant != null) return constant;
-        throw new Unsupported("Unknown imperative constant: " + original);
+        return qualifiedConstant(field);
     }
 
-    private Expression qualifiedConstant(FieldAccessExpr original) {
-        try {
-            String owner = analyzer.index.resolve(original.getScope().toString(), source);
-            var target = analyzer.index.source(owner);
-            if (target.declaration() instanceof EnumDeclaration enumeration
-                    && enumeration.getEntries().stream()
-                            .anyMatch(c -> c.getNameAsString().equals(original.getNameAsString())))
-                return JavaAst.qualified(
-                        MinecraftNames.generated(analyzer.index.source(owner)) + "." + original.getNameAsString());
-        } catch (Unsupported ignoredResolution) {
-        }
-        try {
-            var target = analyzer.index.source(
-                    analyzer.index.resolve(original.getScope().toString(), source));
-            var initializer = target.declaration()
-                    .getFieldByName(original.getNameAsString())
-                    .flatMap(f -> f.getVariable(0).getInitializer())
-                    .orElse(null);
-            if (initializer != null && initializer.toString().equals("Component.empty()"))
-                return JavaAst.staticCall("net.kyori.adventure.text.Component", "empty");
-            if (initializer instanceof LiteralExpr) return initializer.clone();
-        } catch (Unsupported missingConstant) {
-        }
-        return null;
+    private Expression qualifiedConstant(FieldAccessExpr field) {
+        var target = analyzer.index.source(field.getScope().toString(), source);
+        String name = field.getNameAsString();
+        if (target.declaration() instanceof EnumDeclaration enumeration
+                && enumeration.getEntries().stream()
+                        .anyMatch(c -> c.getNameAsString().equals(name)))
+            return JavaAst.qualified(MinecraftNames.generated(target) + "." + name);
+        var initializer = target.initializer(name);
+        if (initializer.toString().equals("Component.empty()"))
+            return JavaAst.staticCall("net.kyori.adventure.text.Component", "empty");
+        if (initializer instanceof LiteralExpr) return initializer.clone();
+        throw new Unsupported("Unknown imperative constant: " + field);
     }
 
     @Override
@@ -416,75 +327,43 @@ final class MinecraftJavaAdapter extends ModifierVisitor<Void> {
             super.visit(creation, ignored);
             return creation;
         }
-        if (!encode
-                && analyzer.index.resolve(creation.getTypeAsString(), source).equals(source.name()))
-            return sourceCreation(creation);
         String owner = analyzer.index.resolve(creation.getType().getNameWithScope(), source);
-        if (knownCreation(owner, creation)) {
+        if (!encode && owner.equals(source.name()))
+            return construct(creation, source, context.generatedName, List.copyOf(context.fields.keySet()));
+        var mapped = VECTORS.get(owner);
+        if (mapped != null) {
+            List<String> names = owner.endsWith("ChunkPos") ? List.of("x", "z") : List.of("x", "y", "z");
+            if (creation.getArguments().size() != names.size()) throw new Unsupported("Wrong coordinate arity");
             super.visit(creation, ignored);
-            creation.setType(knownCreationType(owner));
-            context.bindings.components.put(
-                    creation.getTypeAsString(),
-                    creation.getArguments().size() == 2 ? List.of("x", "z") : List.of("x", "y", "z"));
-            return creation;
+            context.bindings.components.put(mapped, names);
+            return creation.setType(mapped);
         }
-        Expression projected = projectedCreation(creation, owner);
-        if (projected != null) return projected;
-        throw new Unsupported("Imperative code constructs a game object: " + creation);
+        Wire wire = analyzer.codec(new FieldAccessExpr(new NameExpr(owner), "STREAM_CODEC"), source);
+        if (!wire.kind().is(WireShape.Kind.MODEL))
+            throw new Unsupported("Imperative code constructs a game object: " + creation);
+        var model = analyzer.models.get(wire.kind().reference(WireShape.Kind.MODEL));
+        var names = model.fields().stream().map(Field::name).toList();
+        context.bindings.components.put(model.generatedName(), names);
+        return construct(creation, analyzer.index.source(owner), model.generatedName(), names);
     }
 
-    private Expression sourceCreation(ObjectCreationExpr creation) {
-        Map<String, Expression> values = projection.fields(source, creation.getArguments(), new HashSet<>());
-        NodeList<Expression> arguments = new NodeList<>();
-        for (String field : context.fields.keySet()) {
-            Expression value = values.get(field);
+    private static final Map<String, String> VECTORS = Map.of(
+            "net.minecraft.core.BlockPos", BufferOperations.scalar("BlockPos").type(),
+            "net.minecraft.core.Vec3i", "org.stackanvil.packetforge.commons.IntVector3",
+            "net.minecraft.world.phys.Vec3", org.stackanvil.packetforge.generator.schema.Wires.VECTOR.type(),
+            "net.minecraft.world.level.ChunkPos",
+                    BufferOperations.scalar("ChunkPos").type());
+
+    private Expression construct(
+            ObjectCreationExpr creation, SourceIndex.Source owner, String type, List<String> fields) {
+        var values = projection.fields(owner, creation.getArguments(), new HashSet<>());
+        var arguments = new NodeList<Expression>();
+        for (String field : fields) {
+            var value = values.get(field);
             if (value == null) throw new Unsupported("Constructor does not initialize " + field);
-            arguments.add((Expression) value.accept(this, null));
+            arguments.add(lower(value));
         }
-        return JavaAst.object(
-                context.generatedName, arguments.toArray(com.github.javaparser.ast.expr.Expression[]::new));
-    }
-
-    private boolean knownCreation(String owner, ObjectCreationExpr creation) {
-        return Set.of("net.minecraft.core.BlockPos", "net.minecraft.core.Vec3i").contains(owner)
-                        && creation.getArguments().size() == 3
-                || owner.equals("net.minecraft.world.phys.Vec3")
-                        && creation.getArguments().size() == 3
-                || owner.equals("net.minecraft.world.level.ChunkPos")
-                        && creation.getArguments().size() == 2;
-    }
-
-    private String knownCreationType(String owner) {
-        return owner.endsWith("ChunkPos")
-                ? "org.stackanvil.packetforge.commons.ChunkPosition"
-                : owner.endsWith("BlockPos")
-                        ? "org.stackanvil.packetforge.commons.BlockPosition"
-                        : owner.endsWith("Vec3i")
-                                ? "org.stackanvil.packetforge.commons.IntVector3"
-                                : "org.stackanvil.packetforge.commons.Vector3";
-    }
-
-    private Expression projectedCreation(ObjectCreationExpr creation, String owner) {
-        try {
-            Wire targetWire = analyzer.codec(new FieldAccessExpr(new NameExpr(owner), "STREAM_CODEC"), source);
-            if (!targetWire.kind().is(WireShape.Kind.MODEL)) return null;
-            var model = analyzer.models.get(targetWire.kind().reference(WireShape.Kind.MODEL));
-            var target = analyzer.index.source(owner);
-            Map<String, Expression> values = projection.fields(target, creation.getArguments(), new HashSet<>());
-            NodeList<Expression> arguments = new NodeList<>();
-            for (var field : model.fields()) {
-                if (!values.containsKey(field.name()))
-                    throw new Unsupported("Projected constructor omits wire field: " + field.name());
-                arguments.add((Expression) values.get(field.name()).accept(this, null));
-            }
-            var projected = JavaAst.object(model.generatedName(), arguments.toArray(Expression[]::new));
-            context.bindings.components.put(
-                    projected.getTypeAsString(),
-                    model.fields().stream().map(Field::name).toList());
-            return projected;
-        } catch (Unsupported projectionMissing) {
-            return null;
-        }
+        return JavaAst.object(type, arguments.toArray(Expression[]::new));
     }
 
     @Override

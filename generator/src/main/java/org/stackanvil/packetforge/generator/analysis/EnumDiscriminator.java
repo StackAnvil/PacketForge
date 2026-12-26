@@ -5,11 +5,21 @@ import static org.stackanvil.packetforge.generator.source.SourceIndex.Unsupporte
 import com.github.javaparser.ast.body.EnumDeclaration;
 import com.github.javaparser.ast.expr.ClassExpr;
 import com.github.javaparser.ast.expr.MethodCallExpr;
+import com.github.javaparser.ast.stmt.Statement;
 import org.stackanvil.packetforge.generator.schema.Schema.Wire;
 import org.stackanvil.packetforge.generator.source.SourceIndex;
 
 /** Resolves an ordinal enum discriminator read from the packet buffer. */
 record EnumDiscriminator(String name, SourceIndex.Source source, EnumDeclaration declaration, Wire wire) {
+
+    record Tag(String variable, EnumDiscriminator discriminator) {}
+
+    static Tag tag(Analyzer analyzer, Statement statement, String input, SourceIndex.Source source) {
+        var variable = CodecHeader.declarator(statement, "Expected enum discriminator");
+        if (!(variable.getInitializer().orElse(null) instanceof MethodCallExpr call))
+            throw new Unsupported("Expected an enum read");
+        return new Tag(variable.getNameAsString(), read(analyzer, call, input, source));
+    }
 
     static EnumDiscriminator read(Analyzer analyzer, MethodCallExpr call, String input, SourceIndex.Source context) {
         if (!call.getScope().map(Object::toString).orElse("").equals(input)

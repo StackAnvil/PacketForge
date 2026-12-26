@@ -135,12 +135,7 @@ record ModelExtractor(Analyzer analyzer) {
             }
             if (call.getScope().isEmpty()) {
                 return Match.probe(() -> {
-                    Wire underlying = new StaticCodecResolver(analyzer)
-                            .factory(
-                                    call.clone()
-                                            .setScope(new NameExpr(
-                                                    source.declaration().getNameAsString())),
-                                    source);
+                    Wire underlying = analyzer.codec(call, source);
                     if (!underlying.kind().is(WireShape.Kind.MODEL)) {
                         throw new Unsupported("Codec factory does not construct its declared model");
                     }

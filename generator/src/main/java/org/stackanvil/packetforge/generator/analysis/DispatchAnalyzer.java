@@ -32,28 +32,18 @@ record DispatchAnalyzer(Analyzer analyzer) {
                 + "#"
                 + dispatch.getArguments();
         String name = "dispatch_" + Integer.toUnsignedString(identity.hashCode());
-        if (analyzer.dispatches.containsKey(name)) return reference(analyzer.dispatches.get(name));
-        if (!analyzer.activeDispatches.add(name))
-            return new Wire(
-                    "org.stackanvil.packetforge.commons.Variant<"
-                            + key.javaType().boxed() + ">",
-                    CodecAst.table(name),
-                    new WireShape.Reference(WireShape.Kind.DISPATCH, name));
+        if (analyzer.dispatches.containsKey(name) || !analyzer.activeDispatches.add(name))
+            return analyzer.dispatchReference(name, key);
         try {
             if (!(dispatch.getArgument(1) instanceof MethodReferenceExpr accessor))
                 throw new Unsupported("Dispatch codec selector is not a method reference");
-            var owner = analyzer.index.source(
-                    analyzer.index.resolve(accessor.getScope().toString(), source));
+            var owner = analyzer.index.source(accessor.getScope().toString(), source);
             List<DispatchCase> cases;
             if (owner.declaration() instanceof EnumDeclaration enumeration)
                 cases = enumeration(enumeration, accessor.getIdentifier(), owner);
-            else if (key.kind().is(WireShape.Kind.REGISTRY)) cases = registry(dispatch, key, accessor, owner, source);
+            else if (key.kind().is(WireShape.Kind.REGISTRY)) cases = registry(key, accessor, owner, source);
             else if (key.kind().registryUnion()) cases = union(key, accessor, owner);
             else throw new Unsupported("Unknown dispatch key codec: " + dispatch);
-            String type = "org.stackanvil.packetforge.commons.Variant<"
-                    + key.javaType().boxed() + ">";
-            Wire implementation = new Wire(
-                    type, CodecAst.dispatch(key, cases, null), new WireShape.Reference(WireShape.Kind.DISPATCH, name));
             String sourceField = "STREAM_CODEC";
             for (var field : source.declaration().getFields())
                 for (var variable : field.getVariables())
@@ -62,34 +52,21 @@ record DispatchAnalyzer(Analyzer analyzer) {
                                     .anyMatch(c -> c.getNameAsString().equals("dispatch")
                                             && c.getArguments().equals(dispatch.getArguments())))
                         sourceField = variable.getNameAsString();
-            Dispatch definition = new Dispatch(
-                    name,
-                    key,
-                    List.copyOf(cases),
-                    source.name(),
-                    dispatch.toString(),
-                    implementation,
-                    key.kind().is(WireShape.Kind.REGISTRY)
-                            ? key.kind().registryName()
-                            : key.kind().registryUnion() ? String.join("|", registryNames(key)) : "",
-                    sourceField);
-            analyzer.dispatches.put(name, definition);
-            return reference(definition);
+            String registry = key.kind().is(WireShape.Kind.REGISTRY)
+                    ? key.kind().registryName()
+                    : key.kind().registryUnion() ? String.join("|", registryNames(key)) : "";
+            return analyzer.dispatch(name, key, cases, source.name(), dispatch.toString(), registry, sourceField, null);
         } finally {
             analyzer.activeDispatches.remove(name);
         }
     }
 
     private List<DispatchCase> registry(
-            MethodCallExpr dispatch,
-            Wire key,
-            MethodReferenceExpr accessor,
-            SourceIndex.Source accessorOwner,
-            SourceIndex.Source source) {
+            Wire key, MethodReferenceExpr accessor, SourceIndex.Source accessorOwner, SourceIndex.Source source) {
         String registry = key.kind().registryName();
         String diagnostic = registry + "#" + accessorOwner.name() + "." + accessor.getIdentifier();
-        var resolver = new StaticCodecResolver(analyzer);
-        List<RegistrySchema.Entry> entries = new RegistrySchema(analyzer, resolver).entries(registry);
+        var resolver = analyzer.evaluator;
+        List<RegistrySchema.Entry> entries = new RegistrySchema(analyzer).entries(registry);
         List<DispatchCase> cases = new ArrayList<>();
         List<RegistryGap> gaps = new ArrayList<>();
         boolean factory = accessorOwner.declaration().getMethodsByName(accessor.getIdentifier()).stream()
@@ -97,11 +74,11 @@ record DispatchAnalyzer(Analyzer analyzer) {
         for (var entry : entries) {
             try {
                 var value = factory
-                        ? resolver.invoke(new StaticCodecResolver.Value(accessor, source), List.of(entry.value()))
+                        ? resolver.invoke(new ExpressionEvaluator.Value(accessor, source), List.of(entry.value()))
                         : resolver.accessor(entry.value(), accessor.getIdentifier());
                 Wire codec = resolver.codec(value);
                 cases.add(new DispatchCase(Integer.toString(entry.id()), codec, entry.name()));
-            } catch (StaticCodecResolver.Rejected rejected) {
+            } catch (ExpressionEvaluator.Rejected rejected) {
                 Wire codec = new Wire(
                         "org.stackanvil.packetforge.commons.Unit",
                         CodecAst.factory("rejected", JavaAst.string(rejected.getMessage())),
@@ -111,18 +88,7 @@ record DispatchAnalyzer(Analyzer analyzer) {
                 gaps.add(new RegistryGap(entry.id(), entry.name(), unsupported.getMessage()));
             }
         }
-        if (!gaps.isEmpty()) {
-            analyzer.registryGaps.put(diagnostic, List.copyOf(gaps));
-            throw new Unsupported("Registry "
-                    + registry
-                    + " has "
-                    + gaps.size()
-                    + " unresolved payload codecs; first: "
-                    + gaps.getFirst().name()
-                    + ": "
-                    + gaps.getFirst().reason());
-        }
-        analyzer.registryGaps.remove(diagnostic);
+        analyzer.requireComplete(diagnostic, gaps);
         return cases;
     }
 
@@ -132,9 +98,7 @@ record DispatchAnalyzer(Analyzer analyzer) {
 
     private List<DispatchCase> union(Wire key, MethodReferenceExpr accessor, SourceIndex.Source owner) {
         // Distribute a mapped Either discriminator over its two registry tables.
-        var initializer = owner.declaration()
-                .getFieldByName("STREAM_CODEC")
-                .flatMap(f -> f.getVariable(0).getInitializer())
+        var initializer = owner.findInitializer("STREAM_CODEC")
                 .orElseThrow(() -> new Unsupported("Union key has no declared codec"));
         if (!(initializer instanceof MethodCallExpr mapping)
                 || !mapping.getNameAsString().equals("map")
@@ -158,15 +122,15 @@ record DispatchAnalyzer(Analyzer analyzer) {
             throw new Unsupported("Union key factory does not map its input branches");
         List<String> registries = registryNames(key);
         if (registries.size() != 2) throw new Unsupported("Union dispatch needs two registry keys");
-        var resolver = new StaticCodecResolver(analyzer);
+        var resolver = analyzer.evaluator;
         List<DispatchCase> cases = new ArrayList<>();
         List<RegistryGap> gaps = new ArrayList<>();
         for (int side = 0; side < 2; side++) {
             String registry = registries.get(side), prefix = side == 0 ? "left:" : "right:";
-            for (var entry : new RegistrySchema(analyzer, resolver).entries(registry))
+            for (var entry : new RegistrySchema(analyzer).entries(registry))
                 try {
                     var receiver = resolver.invoke(
-                            new StaticCodecResolver.Value(map.getArgument(side), owner), List.of(entry.value()));
+                            new ExpressionEvaluator.Value(map.getArgument(side), owner), List.of(entry.value()));
                     Wire codec = resolver.codec(resolver.accessor(receiver, accessor.getIdentifier()));
                     cases.add(new DispatchCase(prefix + entry.id(), codec, entry.name()));
                 } catch (Unsupported unsupported) {
@@ -174,22 +138,8 @@ record DispatchAnalyzer(Analyzer analyzer) {
                 }
         }
         String diagnostic = String.join("|", registries) + "#" + owner.name() + "." + accessor.getIdentifier();
-        if (!gaps.isEmpty()) {
-            analyzer.registryGaps.put(diagnostic, List.copyOf(gaps));
-            throw new Unsupported("Union registry has "
-                    + gaps.size()
-                    + " unresolved payloads; first: "
-                    + gaps.getFirst().reason());
-        }
-        analyzer.registryGaps.remove(diagnostic);
+        analyzer.requireComplete(diagnostic, gaps);
         return cases;
-    }
-
-    private Wire reference(Dispatch dispatch) {
-        return new Wire(
-                dispatch.implementation().type(),
-                CodecAst.table(dispatch.name()),
-                new WireShape.Reference(WireShape.Kind.DISPATCH, dispatch.name()));
     }
 
     private List<DispatchCase> enumeration(EnumDeclaration enumeration, String methodName, SourceIndex.Source source) {
