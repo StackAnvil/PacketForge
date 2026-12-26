@@ -3,6 +3,8 @@ package org.stackanvil.packetforge.generator;
 import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.Map;
+import org.stackanvil.packetforge.generator.analysis.Analyzer;
+import org.stackanvil.packetforge.generator.emit.Emitter;
 
 public final class Main {
     private Main() {}
@@ -55,17 +57,16 @@ public final class Main {
                 || cache.startsWith(output)
                 || output.equals(Path.of("").toAbsolutePath().normalize()))
             throw new IllegalArgumentException("Output must be separate from sources, cache, and working directory");
-        Analyzer analyzer = new Analyzer(input.sources());
-        var registrations = analyzer.analyze();
+        var result = Analyzer.analyze(input.sources());
         var report = new Emitter()
                 .emit(
                         output,
                         input.provenance(),
                         input.protocol(),
-                        registrations,
-                        analyzer.models,
-                        java.util.List.copyOf(analyzer.dispatches.values()),
-                        analyzer.registryGaps);
+                        result.registrations(),
+                        result.models(),
+                        result.dispatches(),
+                        result.registryGaps());
         if (strict && report.generatedRegistrations() != report.totalRegistrations())
             throw new IllegalStateException(
                     "Unsupported packet codecs remain. Read resources/packetforge/protocol.json in " + output);

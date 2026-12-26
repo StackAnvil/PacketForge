@@ -17,7 +17,7 @@ import java.util.Map;
 import java.util.zip.ZipFile;
 
 /** Fetches and decompiles artifacts without loading or running Minecraft classes. */
-final class Artifacts {
+public final class Artifacts {
     static final String MANIFEST = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
     static final String VINEFLOWER = "1.12.0";
 
@@ -210,7 +210,7 @@ final class Artifacts {
         return HexFormat.of().formatHex(digest.digest());
     }
 
-    static void deleteTree(Path path) throws IOException {
+    public static void deleteTree(Path path) throws IOException {
         if (!Files.exists(path)) return;
         try (var files = Files.walk(path)) {
             for (Path file : files.sorted(java.util.Comparator.reverseOrder()).toList()) Files.delete(file);

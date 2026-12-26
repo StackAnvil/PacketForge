@@ -14,3 +14,12 @@ tasks.processResources {
     inputs.property("minecraftVersion", version)
     filesMatching("minecraft-version.txt") { expand("minecraftVersion" to version) }
 }
+
+// Give the import resolver the runtime type names without loading runtime classes.
+val commonsSources = project(":commons").layout.projectDirectory.dir("src/main/java/org/stackanvil/packetforge/commons")
+tasks.processResources {
+    val types = commonsSources.asFileTree.matching { include("*.java") }
+        .map { it.nameWithoutExtension }.sorted().joinToString("\n")
+    inputs.property("commonsTypes", types)
+    filesMatching("commons-types.txt") { expand("commonsTypes" to types) }
+}

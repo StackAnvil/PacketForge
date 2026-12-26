@@ -198,6 +198,10 @@ Login handlers leave all packets visible to application listeners. Applications 
 
 Run `./gradlew :protocol:generateProtocol` to trace a packet from Minecraft source to Java output. The generator reads source without loading game classes.
 
+Run `./gradlew :protocol:generateProtocol` to trace a packet from Minecraft source to Java output. The generator reads source without loading game classes.
+
+Start in `source` for Java syntax and name resolution. The `analysis` package selects codecs and builds models. `minecraft` contains the status and text rules. The `flow` package checks serialization without JavaParser or game classes. The `schema` package defines wire shapes and dependencies. Finally, `emit` builds the public Java API and resolves imports.
+
 | Stage | Where to look | What to check |
 | --- | --- | --- |
 | Find packets | `ProtocolRegistrations`, `SourceIndex` | Follow the builder calls in order. Each packet and bundle delimiter takes the next ID for its state and direction. |
@@ -218,13 +222,17 @@ Start in `build/minecraft/26.4/sources/net/minecraft/network/protocol/game/GameP
 
 Use `AstPattern` for a recurring source layout. A matching factory with an invalid operand fails immediately. For a required statement pattern, the diagnostic shows the expected operation and the source that failed to match. For example, a query writer that calls `writeUtf` instead of `writeIdentifier` fails at the channel write. Check the source line and the reader before changing the pattern.
 
-`ProgramLowerer` uses `JavaFlow` and `MinecraftBufferAdapter` for direct constructor and record codecs. For more complex code, `ImperativeTranslator` resolves game types and attaches wire shapes and component names to Java syntax nodes. `NormalizedFlow` follows nested reads, helper arguments, optional values and constructor projections. Both paths produce ordered `CodecFlow` operations without Minecraft classes or JavaParser nodes. `ActionSetAnalyzer` builds these operations directly for the action mask and its dependent entry list.
+`ModelExtractor` tries another rule only when the previous rule returns `Match.Absent`. A proven reader and writer mismatch returns `Match.Invalid` and stops extraction. `ModelResolver` tracks model identity and recursion. `CodecResolver`, `CompositeAnalyzer`, `ConstructorAnalyzer` and `ConstantEvaluator` handle codec expressions, composite fields, constructors and numeric limits.
+
+Use `AstPattern.first` for alternatives and `suffix` for a trailing statement sequence. Use `refine` to match a captured expression with the same bindings. For example, `QueryPayloadFallback` checks that the lower bound, upper bound and skip call use the same length variable.
+
+`ProgramLowerer` uses `MinecraftJavaAdapter` to resolve game types and bind buffer operations to codecs. `FlowAnalyzer` follows nested reads, helper arguments, optional values and constructor projections in evaluation order. It builds one pair of ordered `CodecFlow` programs for the reader and writer.
 
 `SymbolicExecution` gives each read a unique position. It follows decoded fields into the writer and checks the order, count, wire shape and origin of each write. It branches on boolean values, bit tests and integer or enum tags. When a writer rebuilds a packed word, the executor checks the tested flags and any shifted payload. Unused flag bits can change.
 
 `SequenceFlow` checks both sides of fixed byte arrays, counted packed arrays and lists with a continuation bit. It matches the complete loops, including the count, field projections, masks and element codecs. The executor then treats the sequence as one transfer, independent of its runtime length.
 
-`JavaFlowEmitter` verifies each program before emission. It builds Java from direct operations and reuses the corresponding Java fragments for normalized operations. This preserves helper calls, casts, clamps and allocation guards. The verifier tracks the origin of a clamped value without claiming that the clamp preserves every input value.
+`JavaFlowEmitter` verifies the program before replacing bound calls with their codec expressions. This keeps helper calls, casts, clamps and allocation guards in the generated Java. The verifier checks where a narrowed or clamped value came from. It does not prove that every value survives a round trip unchanged.
 
 The executor allows up to 256 paths and 65,536 evaluation steps per codec, including replay. A mismatch or exhausted budget stops extraction with a diagnostic. An unsupported operation cannot produce an imperative codec. Independent linear projections can still recover physical fields when the source has matching, unconditional read and write sequences.
 
