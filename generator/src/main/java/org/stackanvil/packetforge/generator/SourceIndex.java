@@ -119,6 +119,10 @@ final class SourceIndex {
     }
 
     static final class Unsupported extends RuntimeException {
+        Unsupported(RuntimeException failure) {
+            super(failure.getMessage(), failure);
+        }
+
         Unsupported(String message) {
             super(message);
         }

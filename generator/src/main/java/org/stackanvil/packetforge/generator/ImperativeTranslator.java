@@ -62,46 +62,21 @@ final class ImperativeTranslator extends ModifierVisitor<Void> {
                     JavaAst.staticCall("WireCodecs", "fixedBytes", length), "encode", JavaAst.name(buffer), value);
         }
         if (!encode && method.startsWith("read")) return bufferRead(original);
-        if (encode && method.startsWith("write") && !call.getArguments().isEmpty())
-            return bufferWrite(call, original, method);
+        if (encode && method.startsWith("write") && !call.getArguments().isEmpty()) return bufferWrite(call, original);
         throw new Unsupported("Unsupported imperative buffer operation: " + original);
     }
 
     private Expression bufferRead(MethodCallExpr original) {
         Wire wire = analyzer.read(original, buffer, source);
         context.reads.add(ImperativeContext.physical(wire.shape()));
-        Expression value = decode(wire);
-        if (Set.of("boolean", "byte", "short", "int", "long", "float", "double").contains(wire.type()))
-            value = JavaAst.castEnclosed(wire.type(), value);
-        if (original.getNameAsString().equals("readUnsignedByte"))
-            value = JavaAst.cast("short", JavaAst.cast("int", JavaAst.enclosed(value)));
-        return value;
+        return new JavaFlowEmitter.Binding(wire, true).decoded(decode(wire));
     }
 
-    private Expression bufferWrite(MethodCallExpr call, MethodCallExpr original, String method) {
-        String suffix = method.substring(5);
-        Wire wire;
-        if (Set.of("Optional", "Nullable", "Collection").contains(suffix)
-                && original.getArgument(0) instanceof FieldAccessExpr field
-                && field.getScope() instanceof ThisExpr
-                && context.fields.containsKey(field.getNameAsString())) {
-            wire = analyzer.write(
-                    original, buffer, field.getNameAsString(), context.fields.get(field.getNameAsString()), source);
-        } else if (suffix.equals("Enum")) {
-            wire = types.fieldWire(original.getArgument(0));
-            if (!wire.shape().startsWith("enum:")) throw new Unsupported("Imperative enum write is not an enum field");
-        } else {
-            String readMethod = method.replaceFirst("write", "read");
-            MethodCallExpr read = new MethodCallExpr(new NameExpr("input"), readMethod);
-            for (int i = 1; i < original.getArguments().size(); i++)
-                read.addArgument(original.getArgument(i).clone());
-            wire = analyzer.read(read, "input", source);
-        }
+    private Expression bufferWrite(MethodCallExpr call, MethodCallExpr original) {
+        Wire wire = MinecraftBufferAdapter.directWrite(context, types, original, buffer);
         context.writes.add(ImperativeContext.physical(wire.shape()));
         Expression argument = (Expression) call.getArgument(0).accept(this, null);
-        if (Set.of("boolean", "byte", "short", "int", "long", "float", "double").contains(wire.type()))
-            argument = JavaAst.castEnclosed(wire.type(), argument);
-        return encode(wire, argument);
+        return encode(wire, new JavaFlowEmitter.Binding(wire, true).coerce(argument));
     }
 
     private Expression wireOperation(MethodCallExpr call, MethodCallExpr original, String scope, String method) {

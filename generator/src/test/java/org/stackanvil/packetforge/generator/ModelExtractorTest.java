@@ -26,6 +26,101 @@ class ModelExtractorTest {
     }
 
     @Test
+    void matchesSwitchCasesToIndependentWriterConditions() throws Exception {
+        String body = """
+            class Tagged {
+                int tag,number;
+                Tagged(FriendlyByteBuf in) {
+                    this.tag=in.readVarInt();
+                    switch(this.tag) {
+                        case 1 -> { this.number=in.readInt(); }
+                        case 2 -> { this.number=in.readVarInt(); }
+                        default -> { this.number=0; }
+                    }
+                }
+                void write(FriendlyByteBuf out) {
+                    out.writeVarInt(this.tag);
+                    if(this.tag==2) out.writeVarInt(this.number);
+                    if(this.tag==1) out.writeInt(this.number);
+                }
+            }
+            """;
+        String codec = "Packet.codec(Tagged::write, Tagged::new)";
+        var program = extract("example.Tagged", body, codec).program();
+        assertEquals(List.of("INT", "VAR_INT"), program.operations());
+        var failure = assertThrows(
+                SourceIndex.Unsupported.class,
+                () -> extract("example.Tagged", body.replace("tag==2", "tag==3"), codec));
+        assertTrue(failure.getMessage().contains("Symbolic wire mismatch"), failure::getMessage);
+    }
+
+    @Test
+    void mapsRecordArgumentsByPositionWhenPackingBits() throws Exception {
+        String body = """
+            record Options(boolean left, boolean right) {
+                static Options read(FriendlyByteBuf in) {
+                    int flags=in.readByte();
+                    boolean a=(flags & 1)!=0;
+                    boolean b=(flags & 2)!=0;
+                    return new Options(a,b);
+                }
+                void write(FriendlyByteBuf out) {
+                    int mask=0;
+                    if(this.left) mask |= 1;
+                    if(this.right) mask |= 2;
+                    out.writeByte(mask);
+                }
+            }
+            """;
+        String codec = "Packet.codec(Options::write, Options::read)";
+        assertEquals(
+                List.of("BYTE"),
+                extract("example.Options", body, codec).program().operations());
+        var failure = assertThrows(
+                SourceIndex.Unsupported.class,
+                () -> extract("example.Options", body.replace("Options(a,b)", "Options(b,a)"), codec));
+        assertTrue(failure.getMessage().contains("incorrect flag"), failure::getMessage);
+    }
+
+    @Test
+    void followsPackedFlagsThroughBothBranchesAndChecksValueIdentity() throws Exception {
+        String body = """
+            class Packed {
+                boolean present;
+                int first, second;
+                Packed(FriendlyByteBuf in) {
+                    int bits=in.readByte();
+                    this.present=(bits & 2)!=0;
+                    if(this.present) {
+                        this.first=in.readVarInt();
+                        this.second=in.readVarInt();
+                    }
+                }
+                void write(FriendlyByteBuf out) {
+                    out.writeByte(this.present ? 2 : 0);
+                    if(this.present) {
+                        out.writeVarInt(this.first);
+                        out.writeVarInt(this.second);
+                    }
+                }
+            }
+            """;
+        String codec = "Packet.codec(Packed::write, Packed::new)";
+        var layout = extract("example.Packed", body, codec);
+        assertEquals(List.of("BYTE", "VAR_INT"), layout.program().operations());
+        for (String invalid : List.of(
+                body.replace("? 2", "? 1"),
+                body.replace("if(this.present) {\n            out", "if(!this.present) {\n            out"),
+                body.replace("out.writeVarInt(this.second);", ""),
+                body.replace("out.writeVarInt(this.first);", "out.writeVarInt(this.second);"),
+                body.replace("out.writeVarInt(this.first);", "out.writeInt(this.first);"))) {
+            assertNotEquals(body, invalid);
+            var failure = assertThrows(SourceIndex.Unsupported.class, () -> extract("example.Packed", invalid, codec));
+            assertTrue(failure.getMessage().contains("Symbolic wire mismatch"), failure::getMessage);
+        }
+    }
+
+    @Test
     void vectorLambdasAllowRenamedParametersButRequireTheSameBufferAndCoordinateOrder() throws Exception {
         String body = """
                 import net.minecraft.world.phys.Vec3;

@@ -6,6 +6,7 @@ import static org.stackanvil.packetforge.generator.SourceIndex.Unsupported;
 import com.github.javaparser.StaticJavaParser;
 import com.github.javaparser.ast.NodeList;
 import com.github.javaparser.ast.body.MethodDeclaration;
+import com.github.javaparser.ast.body.RecordDeclaration;
 import com.github.javaparser.ast.expr.*;
 import com.github.javaparser.ast.stmt.*;
 import java.util.*;
@@ -64,6 +65,13 @@ final class ProgramLowerer {
         types.registerLocals(decode, encode);
         Set<String> used = usedFields(decode, encode);
         inferFields(decode, input, used);
+        if (constructorMode
+                || source.declaration() instanceof RecordDeclaration
+                        && !context.fields.isEmpty()
+                        && context.fields.keySet().equals(context.originalTypes.keySet())) {
+            var verified = symbolic(decode, encode, input, output, constructorMode);
+            if (verified.isPresent()) return verified.get();
+        }
         decode.accept(new ImperativeTranslator(context, types, input, false), null);
         encode.accept(new ImperativeTranslator(context, types, output, true), null);
         renameBuffer(decode, input, "input");
@@ -73,6 +81,36 @@ final class ProgramLowerer {
                     "Imperative reader/writer wire operations differ: " + context.reads + " / " + context.writes);
         List<Field> layout = layout();
         return new Lowered(layout, program(layout, decode, encode, constructorMode));
+    }
+
+    private Optional<Lowered> symbolic(
+            BlockStmt decode, BlockStmt encode, String input, String output, boolean constructorMode) {
+        var adapter = new MinecraftBufferAdapter(context, types);
+        return JavaFlow.parse(
+                        adapter,
+                        decode,
+                        encode,
+                        input,
+                        output,
+                        context.valueName,
+                        constructorMode ? List.of() : List.copyOf(context.fields.keySet()))
+                .flatMap(flow -> {
+                    try {
+                        SymbolicExecution.verify(flow);
+                    } catch (SymbolicExecution.OutsideSubset ignored) {
+                        return Optional.empty();
+                    } catch (SymbolicExecution.Mismatch failure) {
+                        throw new Unsupported(failure);
+                    }
+                    var reader =
+                            new JavaFlowEmitter(adapter::binding, context.generatedName, false).block(flow.reader());
+                    var writer =
+                            new JavaFlowEmitter(adapter::binding, context.generatedName, true).block(flow.writer());
+                    adapter.collectOperations(context.reads);
+                    if (context.reads.isEmpty()) throw new Unsupported("No wire operations");
+                    var layout = layout();
+                    return Optional.of(new Lowered(layout, program(layout, reader, writer, constructorMode)));
+                });
     }
 
     private Normalized normalizeConstructor(BlockStmt decode, boolean constructorMode) {

@@ -173,6 +173,8 @@ final class ModelExtractor {
         try {
             return new Matched(extraction.get());
         } catch (Unsupported failure) {
+            // A proven mismatch must never be retried as a linear projection.
+            if (failure.getCause() instanceof SymbolicExecution.Mismatch) throw failure;
             return new Rejected(failure.getMessage());
         }
     }
